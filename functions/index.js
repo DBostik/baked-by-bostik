@@ -327,9 +327,11 @@ exports.dispatchQuoteEmail = onRequest({
         }
 
         const mailOptions = {
-            from: `"Baked By Bostik" <orders@bakedbybostik.com>`, // Sending as alias
-            replyTo: `orders@bakedbybostik.com`,
+            // From stays the Hostinger alias that already sends. Replies, and a full copy with the PDF, go to hello@.
+            from: `"Baked By Bostik" <orders@bakedbybostik.com>`,
+            replyTo: "hello@bakedbybostik.com",
             to: customerEmail,
+            bcc: "hello@bakedbybostik.com",
             subject: "Your Quote from Baked By Bostik",
             text: `${messageBody}\n\nQuote Link: ${pdfUrl}\n\nBest,\nBaked By Bostik`,
             html: `<p>${messageBody.replace(/\n/g, '<br>')}</p>
