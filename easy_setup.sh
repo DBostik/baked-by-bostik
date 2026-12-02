@@ -24,7 +24,7 @@ echo ""
 # 3. Hostinger Config
 echo "Step 3: Hostinger Email Configuration"
 echo "We need to securely save your Hostinger email password to Firebase."
-echo "Enter your Hostinger Email Address (e.g. orders@bakedbybostik.com):"
+echo "Enter your Hostinger Email Address (e.g. hello@bakedbybostik.com):"
 read SMTP_EMAIL
 echo "Enter your Hostinger Email Password (hidden):"
 read -s SMTP_PASSWORD
