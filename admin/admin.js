@@ -33,6 +33,20 @@ function safeUrl(u) {
     const v = String(u ?? '');
     return (v.startsWith('https://firebasestorage.googleapis.com/') || v.startsWith('https://storage.googleapis.com/')) ? esc(v) : '';
 }
+// Quotes made before 2026-02-16 saved only the Storage path ("quotes/<id>_<ms>.pdf") in quote_pdf_url,
+// not a download link, so safeUrl() rejects them. Accept only that exact shape and ask Storage for the link.
+function legacyQuotePath(u) {
+    const v = String(u ?? '');
+    return /^quotes\/[A-Za-z0-9_-]+\.pdf$/.test(v) ? v : '';
+}
+async function resolveQuotePdfUrl(req) {
+    const direct = safeUrl(req?.quote_pdf_url) ? String(req.quote_pdf_url) : '';
+    if (direct) return direct;
+    const path = legacyQuotePath(req?.quote_pdf_url);
+    if (!path) return '';
+    const url = await getDownloadURL(ref(storage, path));
+    return safeUrl(url) ? url : '';
+}
 const IMG_PLACEHOLDER = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect width="300" height="300" fill="#f3f4f6"/><text x="150" y="156" font-family="sans-serif" font-size="18" fill="#9ca3af" text-anchor="middle">Empty</text></svg>');
 
 // State
@@ -982,8 +996,26 @@ let currentModalRequestId = null;
 if (els.modalBody) {
     els.modalBody.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-action="resend-quote"]');
-        if (btn) { e.preventDefault(); window.resendQuote(btn.dataset.id); }
+        if (btn) { e.preventDefault(); window.resendQuote(btn.dataset.id); return; }
+        const pdfLink = e.target.closest('[data-action="open-legacy-quote-pdf"]');
+        if (pdfLink) { e.preventDefault(); openLegacyQuotePdf(pdfLink.dataset.id); }
     });
+}
+
+// Opens an old quote whose record holds only a Storage path. The tab is opened right away, inside the tap,
+// so iPhone Safari doesn't block it, then pointed at the link once Storage returns it.
+async function openLegacyQuotePdf(requestId) {
+    const req = requests.find(r => r.id === requestId);
+    const win = window.open('', '_blank');
+    try {
+        const url = await resolveQuotePdfUrl(req);
+        if (!url) throw new Error('No PDF link for this quote');
+        if (win) { win.opener = null; win.location.href = url; } else { window.location.href = url; }
+    } catch (err) {
+        if (win) win.close();
+        console.error('Could not open the old quote PDF', err);
+        alert('Could not open this quote PDF. It may have been deleted from storage.');
+    }
 }
 
 function openModal(requestId) {
@@ -1105,7 +1137,7 @@ function renderModalBody(req, cust, isEditing) {
                     <div style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #eee;">
                         <label>Quote Status</label>
                         <div style="display:flex; flex-direction:column; gap:0.25rem;">
-                            <a href="${safeUrl(req.quote_pdf_url) || '#'}" target="_blank" rel="noopener" class="text-blue-600 hover:underline" style="display:flex; align-items:center; gap:0.25rem;">
+                            <a href="${safeUrl(req.quote_pdf_url) || '#'}" target="_blank" rel="noopener"${!safeUrl(req.quote_pdf_url) && legacyQuotePath(req.quote_pdf_url) ? ` data-action="open-legacy-quote-pdf" data-id="${esc(req.id)}"` : ''} class="text-blue-600 hover:underline" style="display:flex; align-items:center; gap:0.25rem;">
                                 <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
                                 View PDF
                             </a>
@@ -1807,6 +1839,18 @@ function openQuoteModal(requestId) {
         els.btnGeneratePdf.textContent = 'Regenerate PDF';
     } else {
         els.btnGeneratePdf.textContent = 'Generate Quote PDF';
+        if (legacyQuotePath(req.quote_pdf_url)) {
+            // old quote: fetch its link from Storage, then show it like a new one
+            resolveQuotePdfUrl(req).then(url => {
+                if (!url || currentQuoteRequest !== req) return;
+                els.quotePdfLink.href = url;
+                els.btnSendEmail.dataset.pdfUrl = url;
+                els.quoteResult.classList.remove('hidden');
+                els.btnSendEmail.disabled = false;
+                els.btnSendEmail.style.opacity = '1';
+                els.btnGeneratePdf.textContent = 'Regenerate PDF';
+            }).catch(err => console.error('Could not load the old quote PDF link', err));
+        }
     }
 
     if (document.getElementById('quote-email-message')) {
