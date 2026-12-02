@@ -47,6 +47,34 @@ async function resolveQuotePdfUrl(req) {
     const url = await getDownloadURL(ref(storage, path));
     return safeUrl(url) ? url : '';
 }
+// --- Business-time helpers (Dec 2026). Revenue months, payment dates and "today" are always
+// Chicago time, whatever time zone the browser is in.
+const BIZ_TZ = 'America/Chicago';
+const chicagoYmdFmt = new Intl.DateTimeFormat('en-CA', { timeZone: BIZ_TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
+function chicagoYmd(d) { return chicagoYmdFmt.format(d); } // "YYYY-MM-DD"
+function chicagoTodayYmd() { return chicagoYmd(new Date()); }
+// A "YYYY-MM-DD" from a date box, stored as noon Chicago time so it never flips to the next or previous day
+function chicagoNoon(ymd) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ''));
+    if (!m) return new Date();
+    const guess = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], 18)); // 12:00 CST
+    const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: BIZ_TZ, hour: 'numeric', hourCycle: 'h23' }).format(guess));
+    return new Date(guess.getTime() - (hour - 12) * 3600000);
+}
+// Firestore Timestamp, Date or string -> Date (or null)
+function toDate(v) {
+    if (!v) return null;
+    if (typeof v.seconds === 'number') return new Date(v.seconds * 1000);
+    if (v instanceof Date) return v;
+    const d = new Date(v);
+    return isNaN(d.getTime()) ? null : d;
+}
+function fmtMoney(n) { return '$' + (Number(n) || 0).toFixed(2); }
+function fmtChicagoDate(d) { return d ? d.toLocaleDateString(undefined, { timeZone: BIZ_TZ }) : 'N/A'; }
+
+// Reasons a lead did not move forward (requests.lost_reason). Only shown for DEAD requests.
+const LOST_REASONS = ['Ghosted / no response', 'Price', 'Went another direction', 'Date unavailable / booked', 'Timeline too short', 'Just browsing / price shopping', 'Other'];
+
 const IMG_PLACEHOLDER = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect width="300" height="300" fill="#f3f4f6"/><text x="150" y="156" font-family="sans-serif" font-size="18" fill="#9ca3af" text-anchor="middle">Empty</text></svg>');
 
 // State
@@ -142,6 +170,7 @@ const els = {
     editCustEmail: document.getElementById('edit-cust-email'),
     editCustPhone: document.getElementById('edit-cust-phone'),
     editCustAddress: document.getElementById('edit-cust-address'),
+    editCustNotes: document.getElementById('edit-cust-notes'),
     btnSaveCustomer: document.getElementById('btn-save-customer'),
     // Manual Entry
     btnNewRequest: document.getElementById('btn-new-request'),
@@ -164,12 +193,14 @@ const els = {
     depositTotal: document.getElementById('deposit-total'),
     depositAmount: document.getElementById('deposit-amount'),
     depositNote: document.getElementById('deposit-note'),
+    depositDate: document.getElementById('deposit-date'),
     // Record Payment
     paymentModal: document.getElementById('payment-modal'),
     paymentForm: document.getElementById('payment-form'),
     paymentOrderId: document.getElementById('payment-order-id'),
     paymentAmount: document.getElementById('payment-amount'),
     paymentNote: document.getElementById('payment-note'),
+    paymentDate: document.getElementById('payment-date'),
     paymentMethod: document.getElementById('payment-method'),
     // Mobile Nav
     mobileMenuBtn: document.getElementById('mobile-menu-btn'),
@@ -600,6 +631,20 @@ function updateStats() {
     const countConversion = document.getElementById('count-conversion');
     if (countConversion) countConversion.textContent = `${conversionRate}%`;
 
+    // Why leads didn't move forward (DEAD requests with a lost_reason)
+    const lostSummary = document.getElementById('lost-reasons-summary');
+    if (lostSummary) {
+        const reasonCounts = {};
+        let unset = 0;
+        requests.filter(r => r.status === 'DEAD').forEach(r => {
+            if (r.lost_reason) reasonCounts[r.lost_reason] = (reasonCounts[r.lost_reason] || 0) + 1;
+            else unset++;
+        });
+        const parts = Object.keys(reasonCounts).sort((a, b) => reasonCounts[b] - reasonCounts[a]).map(k => `${k}: ${reasonCounts[k]}`);
+        if (unset) parts.push(`No reason set: ${unset}`);
+        lostSummary.textContent = parts.length ? `Didn't move forward · ${parts.join(' · ')}` : '';
+    }
+
     // Revenue Stat (Milestone 4 - Refined: Cash Collected)
     if (els.countRevenue) {
         // Sum of all payments (approximated by 'amount_paid' on order doc, 
@@ -628,6 +673,42 @@ function updateStats() {
 
 let unsubscribeOrders = null;
 
+// --- Payments cache (Dec 2026): orders/{id}/payments, read once per order and again whenever the order's
+// amount_paid or updated_at changes. Feeds the monthly chart (revenue by payment date) and request details.
+let orderPayments = {}; // orderId -> { key, list: [{ id, amount, date, method, note }], retried }
+function paymentsKey(o) { return `${o.updated_at?.seconds ?? String(o.updated_at || '')}|${o.amount_paid}`; }
+function paymentsSum(list) { return list.reduce((s, p) => s + (parseFloat(p.amount) || 0), 0); }
+async function loadOrderPayments(order, retried = false) {
+    try {
+        const snap = await getDocs(collection(db, "orders", order.id, "payments"));
+        const list = [];
+        snap.docs.forEach(d => { const p = d.data(); list.push({ id: d.id, amount: parseFloat(p.amount) || 0, date: toDate(p.date), method: p.method || '', note: p.note || '' }); });
+        list.sort((a, b) => (a.date?.getTime() || 0) - (b.date?.getTime() || 0));
+        orderPayments[order.id] = { key: paymentsKey(order), list, retried };
+        // A brand-new order can be read a moment before its first payment lands; look once more.
+        if (!retried && Math.abs(paymentsSum(list) - (parseFloat(order.amount_paid) || 0)) > 0.005) {
+            setTimeout(() => {
+                const cur = orders.find(o => o.id === order.id);
+                if (cur) loadOrderPayments(cur, true).then(onPaymentsLoaded);
+            }, 3000);
+        }
+    } catch (err) {
+        console.warn('Could not load payments for order', order.id, err);
+    }
+}
+function onPaymentsLoaded() {
+    if (typeof updateCharts === 'function') updateCharts();
+    refreshModalPayments();
+}
+async function refreshPaymentsCache() {
+    const ids = new Set(orders.map(o => o.id));
+    Object.keys(orderPayments).forEach(id => { if (!ids.has(id)) delete orderPayments[id]; });
+    const stale = orders.filter(o => !orderPayments[o.id] || orderPayments[o.id].key !== paymentsKey(o));
+    if (stale.length === 0) return;
+    await Promise.all(stale.map(o => loadOrderPayments(o)));
+    onPaymentsLoaded();
+}
+
 async function fetchOrders() {
     if (unsubscribeOrders) unsubscribeOrders();
     const q = query(collection(db, "orders")); // Simple fetch all for now
@@ -638,6 +719,7 @@ async function fetchOrders() {
         });
         updateStats();
         renderLedgerTable();
+        refreshPaymentsCache();
     }, (error) => {
         console.error("Error fetching orders:", error);
     });
@@ -968,6 +1050,8 @@ function initDragAndDrop() {
                     updated_at: new Date()
                 });
                 console.log(`Updated request ${requestId} to ${newStatus}`);
+                // Moved to Dead: open the details so the reason can be picked right away
+                if (newStatus === 'DEAD' && typeof openModal === 'function') openModal(requestId);
             } catch (error) {
                 console.error("Error updating status:", error);
                 alert("Failed to update status.");
@@ -999,7 +1083,18 @@ if (els.modalBody) {
         const btn = e.target.closest('[data-action="resend-quote"]');
         if (btn) { e.preventDefault(); window.resendQuote(btn.dataset.id); return; }
         const pdfLink = e.target.closest('[data-action="open-legacy-quote-pdf"]');
-        if (pdfLink) { e.preventDefault(); openLegacyQuotePdf(pdfLink.dataset.id); }
+        if (pdfLink) { e.preventDefault(); openLegacyQuotePdf(pdfLink.dataset.id); return; }
+        const notesBtn = e.target.closest('[data-action="save-customer-notes"]');
+        if (notesBtn) { e.preventDefault(); saveCustomerNotes(notesBtn); return; }
+        const lostBtn = e.target.closest('[data-action="save-lost-reason"]');
+        if (lostBtn) { e.preventDefault(); saveLostReason(lostBtn); }
+    });
+    // Show the "Other" box only when Other is chosen
+    els.modalBody.addEventListener('change', (e) => {
+        if (e.target && e.target.id === 'modal-lost-reason') {
+            const other = document.getElementById('modal-lost-reason-other');
+            if (other) other.style.display = e.target.value === 'Other' ? '' : 'none';
+        }
     });
 }
 
@@ -1034,6 +1129,119 @@ function renderModal() {
     els.modalBody.innerHTML = renderModalBody(req, cust, isEditMode);
 
     updateModalFooter(req);
+}
+
+// --- Request details additions (Dec 2026) -------------------------------------------------------
+function linkedOrderFor(req) {
+    return orders.find(o => o.request_id === req.id || o.id === req.id) || null;
+}
+// Customer notes live on the customer record (customers/{id}.customer_notes), separate from order notes
+function customerNotesHtml(req, cust) {
+    if (!req.customer_id) return '';
+    return `
+                    <div class="info-group" style="margin-top:0.5rem; border-top:1px dashed #eee; padding-top:0.5rem;">
+                        <label for="modal-customer-notes">Customer notes <span class="text-muted" style="font-weight:normal;">(about the person, not this order)</span></label>
+                        <textarea id="modal-customer-notes" rows="3" placeholder="Spouse's name, preferences, why they didn't order..." style="width:100%; padding:6px; border:1px solid #ccc; border-radius:4px; font-family:inherit;">${esc(cust.customer_notes || '')}</textarea>
+                        <button type="button" data-action="save-customer-notes" data-cust-id="${esc(req.customer_id)}" class="btn-secondary btn-sm" style="margin-top:0.25rem;">Save customer notes</button>
+                    </div>`;
+}
+function paymentRowsHtml(orderId) {
+    const cached = orderPayments[orderId];
+    if (!cached) return '<p class="text-muted text-sm">Loading payments…</p>';
+    if (cached.list.length === 0) return '<p class="text-muted text-sm">No payments recorded yet.</p>';
+    return `<table class="data-table" style="width:100%; font-size:0.85rem;">
+        <thead><tr><th>Date received</th><th>Amount</th><th>Method</th><th>Note</th></tr></thead>
+        <tbody>${cached.list.map(p => `<tr><td>${esc(fmtChicagoDate(p.date))}</td><td>${esc(fmtMoney(p.amount))}</td><td>${esc(p.method || '-')}</td><td>${esc(p.note || '')}</td></tr>`).join('')}</tbody>
+    </table>`;
+}
+function paymentsCardHtml(req) {
+    const order = linkedOrderFor(req);
+    if (!order) return '';
+    const total = parseFloat(order.total_price) || 0;
+    const paid = parseFloat(order.amount_paid) || 0;
+    const diff = Math.round((total - paid) * 100) / 100;
+    const balanceLabel = diff < 0 ? 'Overpaid' : 'Balance due';
+    const balanceColor = diff > 0 ? '#dc2626' : (diff < 0 ? '#d97706' : '#10b981');
+    return `
+            <div class="modal-card full-width">
+                <div class="modal-card-header">PAYMENTS${order.status === 'VOIDED' ? ' <span class="status-badge status-VOIDED" style="margin-left:0.5rem;">VOIDED</span>' : ''}</div>
+                <div class="modal-card-body">
+                    <div style="display:flex; gap:2rem; flex-wrap:wrap; margin-bottom:0.75rem;">
+                        <div class="info-group"><label>Order total</label><div class="info-value text-lg">${esc(fmtMoney(total))}</div></div>
+                        <div class="info-group"><label>Paid</label><div class="info-value text-lg" style="color:#10b981;">${esc(fmtMoney(paid))}</div></div>
+                        <div class="info-group"><label>${balanceLabel}</label><div class="info-value text-lg" style="color:${balanceColor}; font-weight:bold;">${esc(fmtMoney(Math.abs(diff)))}</div></div>
+                    </div>
+                    <div id="modal-payments-list" data-order-id="${esc(order.id)}">${paymentRowsHtml(order.id)}</div>
+                </div>
+            </div>`;
+}
+// Refresh just the payments list in an open request modal (keeps anything typed in the notes box)
+function refreshModalPayments() {
+    const box = document.getElementById('modal-payments-list');
+    if (box && box.dataset.orderId) box.innerHTML = paymentRowsHtml(box.dataset.orderId);
+}
+// "Reason not moving forward": only for DEAD requests. Stored as requests.lost_reason / lost_reason_other.
+function lostReasonCardHtml(req) {
+    if (req.status !== 'DEAD') return '';
+    const cur = req.lost_reason || '';
+    const isOther = cur === 'Other';
+    return `
+            <div class="modal-card full-width">
+                <div class="modal-card-header">REASON NOT MOVING FORWARD</div>
+                <div class="modal-card-body">
+                    <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+                        <select id="modal-lost-reason" style="padding:6px; border:1px solid #ccc; border-radius:4px; min-width:220px;">
+                            <option value="">Choose a reason…</option>
+                            ${LOST_REASONS.map(r => `<option value="${esc(r)}" ${cur === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}
+                            ${cur && !LOST_REASONS.includes(cur) ? `<option value="${esc(cur)}" selected>${esc(cur)}</option>` : ''}
+                        </select>
+                        <input type="text" id="modal-lost-reason-other" maxlength="500" placeholder="What happened?" value="${esc(req.lost_reason_other || '')}" style="flex:1; min-width:200px; padding:6px; border:1px solid #ccc; border-radius:4px;${isOther ? '' : ' display:none;'}">
+                        <button type="button" data-action="save-lost-reason" data-id="${esc(req.id)}" class="btn-secondary btn-sm">Save reason</button>
+                    </div>
+                </div>
+            </div>`;
+}
+async function saveCustomerNotes(btn) {
+    const custId = btn.dataset.custId;
+    const box = document.getElementById('modal-customer-notes');
+    if (!custId || !box) return;
+    const notes = box.value.trim();
+    const old = btn.textContent;
+    btn.disabled = true; btn.textContent = 'Saving...';
+    try {
+        await updateDoc(doc(db, "customers", custId), { customer_notes: notes, updated_at: new Date() });
+        customers[custId] = { ...(customers[custId] || {}), customer_notes: notes };
+        btn.textContent = 'Saved ✓';
+        setTimeout(() => { btn.textContent = old; }, 1500);
+    } catch (err) {
+        console.error('Could not save customer notes', err);
+        alert('Could not save customer notes. The customer record may be missing.');
+        btn.textContent = old;
+    } finally {
+        btn.disabled = false;
+    }
+}
+async function saveLostReason(btn) {
+    const reqId = btn.dataset.id;
+    const sel = document.getElementById('modal-lost-reason');
+    const other = document.getElementById('modal-lost-reason-other');
+    if (!reqId || !sel) return;
+    const reason = sel.value;
+    const otherText = reason === 'Other' && other ? other.value.trim() : '';
+    if (reason === 'Other' && !otherText) { alert('Please type the reason.'); return; }
+    const old = btn.textContent;
+    btn.disabled = true; btn.textContent = 'Saving...';
+    try {
+        await updateDoc(doc(db, "requests", reqId), { lost_reason: reason, lost_reason_other: otherText, updated_at: new Date() });
+        btn.textContent = 'Saved ✓';
+        setTimeout(() => { btn.textContent = old; }, 1500);
+    } catch (err) {
+        console.error('Could not save the reason', err);
+        alert('Could not save the reason.');
+        btn.textContent = old;
+    } finally {
+        btn.disabled = false;
+    }
 }
 
 function renderModalBody(req, cust, isEditing) {
@@ -1093,6 +1301,7 @@ function renderModalBody(req, cust, isEditing) {
                         <label>Source</label>
                         <div class="info-value text-sm text-gray-600">${esc(s2.hear_about_us)}</div>
                     </div>` : ''}
+                    ${customerNotesHtml(req, cust)}
                 </div>
             </div>
 
@@ -1206,6 +1415,8 @@ function renderModalBody(req, cust, isEditing) {
                     </div>
                 </div>
             </div>
+            ${paymentsCardHtml(req)}
+            ${lostReasonCardHtml(req)}
         </div>
         `;
     } else {
@@ -2120,6 +2331,18 @@ async function generatePDF() {
         }
         await updateDoc(reqRef, updateData);
 
+        // Keep the order in step with the latest quote (Dec 2026): a re-quoted request that already has an
+        // order gets the new total and balance, so the order never shows a stale total or a fake overpayment.
+        const linkedOrderForQuote = orders.find(o => (o.request_id === currentQuoteRequest.id || o.id === currentQuoteRequest.id) && o.status !== 'VOIDED');
+        if (linkedOrderForQuote && Math.abs((parseFloat(linkedOrderForQuote.total_price) || 0) - quoteTotalValue) > 0.005) {
+            const paidSoFar = parseFloat(linkedOrderForQuote.amount_paid) || 0;
+            await updateDoc(doc(db, "orders", linkedOrderForQuote.id), {
+                total_price: quoteTotalValue,
+                balance_due: Math.round((quoteTotalValue - paidSoFar) * 100) / 100,
+                updated_at: new Date()
+            });
+        }
+
         // Update local object immediately for UI responsiveness
         currentQuoteRequest.quote_total = quoteTotalValue;
         currentQuoteRequest.quote_pdf_url = pdfDownloadUrl; // Update with what was saved
@@ -2451,6 +2674,7 @@ function openCustomerModal(id) {
         els.editCustEmail.value = cust.email || '';
         els.editCustPhone.value = cust.phone || '';
         els.editCustAddress.value = cust.address || '';
+        if (els.editCustNotes) els.editCustNotes.value = cust.customer_notes || '';
         els.customerModal.querySelector('h2').textContent = 'Edit Customer';
     } else {
         // Create Mode
@@ -2458,6 +2682,7 @@ function openCustomerModal(id) {
         els.editCustEmail.value = '';
         els.editCustPhone.value = '';
         els.editCustAddress.value = '';
+        if (els.editCustNotes) els.editCustNotes.value = '';
         els.customerModal.querySelector('h2').textContent = 'New Customer';
         if (els.custHistoryList) els.custHistoryList.innerHTML = '<p class="text-muted">New customer (no history).</p>';
     }
@@ -2502,6 +2727,7 @@ async function saveCustomer(e) {
     const email = els.editCustEmail.value.trim();
     const phone = els.editCustPhone.value.trim();
     const address = els.editCustAddress.value.trim();
+    const customerNotes = els.editCustNotes ? els.editCustNotes.value.trim() : undefined;
 
     if (!name || !email) {
         alert("Name and Email are required.");
@@ -2525,6 +2751,7 @@ async function saveCustomer(e) {
                 address: address,
                 updated_at: new Date()
             };
+            if (customerNotes !== undefined) updates.customer_notes = customerNotes;
             await updateDoc(custRef, updates);
 
             // Local Cache
@@ -2540,6 +2767,7 @@ async function saveCustomer(e) {
                 created_at: new Date(),
                 updated_at: new Date()
             };
+            if (customerNotes) newCust.customer_notes = customerNotes;
             const docRef = await addDoc(collection(db, "customers"), newCust);
             finalId = docRef.id;
 
@@ -2701,6 +2929,7 @@ function openDepositModal(req) {
     // We can leave it 0 or try to use currentQuoteItems if the user just viewed the quote modal)
     els.depositTotal.value = '';
     els.depositAmount.value = '';
+    if (els.depositDate) { els.depositDate.value = chicagoTodayYmd(); els.depositDate.max = chicagoTodayYmd(); }
 
     els.depositModal.classList.remove('hidden');
 
@@ -2729,8 +2958,10 @@ function initRecordDepositLogic() {
             const total = parseFloat(els.depositTotal.value);
             const amount = parseFloat(els.depositAmount.value);
             const note = els.depositNote.value;
+            const receivedYmd = els.depositDate ? els.depositDate.value : '';
 
             if (!reqId || !custId) throw new Error("Missing request context.");
+            if (amount > 0 && !receivedYmd) throw new Error("Please enter the date the deposit was received.");
 
             // A request should have one order. If one exists, record this as a payment on it instead (audit M11).
             const existing = orders.find(o => o.request_id === reqId);
@@ -2755,19 +2986,22 @@ function initRecordDepositLogic() {
                 updated_at: new Date()
             };
 
-            const orderRef = await addDoc(collection(db, "orders"), orderData);
-            console.log("Order created:", orderRef.id);
-
-            // 2. Add Payment
+            // 2. Order and its first payment are written together, so the order never exists without its payment
+            const orderRef = doc(collection(db, "orders"));
+            const batch = writeBatch(db);
+            batch.set(orderRef, orderData);
             if (amount > 0) {
                 const paymentData = {
                     amount: amount,
-                    date: new Date(),
+                    date: chicagoNoon(receivedYmd), // the day it was received (noon Chicago time)
+                    entered_at: new Date(),
                     note: note || 'Initial Deposit',
                     method: 'Manual'
                 };
-                await addDoc(collection(db, "orders", orderRef.id, "payments"), paymentData);
+                batch.set(doc(collection(db, "orders", orderRef.id, "payments")), paymentData);
             }
+            await batch.commit();
+            console.log("Order created:", orderRef.id);
 
             // 3. Update Request Status
             const reqRef = doc(db, "requests", reqId);
@@ -2798,6 +3032,7 @@ function openPaymentModal(orderId) {
     els.paymentOrderId.value = orderId;
     els.paymentAmount.value = '';
     els.paymentNote.value = 'Subsequent Payment';
+    if (els.paymentDate) { els.paymentDate.value = chicagoTodayYmd(); els.paymentDate.max = chicagoTodayYmd(); }
     els.paymentModal.classList.remove('hidden');
 }
 
@@ -2817,10 +3052,12 @@ function initRecordPaymentLogic() {
             const amount = parseFloat(els.paymentAmount.value);
             const note = els.paymentNote.value;
             const method = els.paymentMethod.value;
+            const receivedYmd = els.paymentDate ? els.paymentDate.value : chicagoTodayYmd();
 
             if (!orderId || isNaN(amount) || amount <= 0) {
                 throw new Error("Invalid payment details.");
             }
+            if (!receivedYmd) throw new Error("Please enter the date the payment was received.");
 
             // Get current order
             const orderRef = doc(db, "orders", orderId);
@@ -2831,7 +3068,8 @@ function initRecordPaymentLogic() {
             // Create Payment Sub-Document
             const paymentData = {
                 amount: amount,
-                date: new Date(),
+                date: chicagoNoon(receivedYmd), // the day it was received (noon Chicago time)
+                entered_at: new Date(),
                 note: note || 'Payment',
                 method: method
             };
@@ -2866,6 +3104,7 @@ function initRecordPaymentLogic() {
 // --- ANALYTICS LOGIC (Milestone 5) ---
 
 let revenueChartInstance = null;
+let selectedRevenueYear = null; // "YYYY", chosen in the year picker on the Analytics page
 let productMixChartInstance = null;
 let leadsSourceChartInstance = null;
 
@@ -2875,10 +3114,13 @@ function initAnalyticsLogic() {
         btnExport.addEventListener('click', exportCSV);
     }
 
-    // Set Dynamic Year
-    const titleEl = document.getElementById('revenue-chart-title');
-    if (titleEl) {
-        titleEl.textContent = `Monthly Revenue (${new Date().getFullYear()})`;
+    // Year picker for the monthly chart (filled in by updateCharts)
+    const yearSelect = document.getElementById('revenue-year-select');
+    if (yearSelect) {
+        yearSelect.addEventListener('change', () => {
+            selectedRevenueYear = yearSelect.value;
+            updateCharts();
+        });
     }
 }
 
@@ -2898,15 +3140,14 @@ function normalizeCategory(cat) {
 function updateCharts() {
     const ctxRevenue = document.getElementById('revenueChart');
     if (ctxRevenue) {
-        // Aggregate Data
-        const revenueByMonth = {};
         const monthLabels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        const currentYear = new Date().getFullYear();
-
-        monthLabels.forEach(m => revenueByMonth[m] = 0);
 
         // For Table
         const revenueItems = [];
+        // Every dollar collected, dated: each payment's own date (Dec 2026), or the order's created date
+        // for orders whose payment records are missing or don't add up to amount_paid. Either way the
+        // amounts add up to the same amount_paid the Revenue total uses.
+        const entries = [];
 
         orders.forEach(order => {
             // Milestone 23: Ignore VOIDED or dead/missing requests
@@ -2914,21 +3155,18 @@ function updateCharts() {
             const linkedReq = requests.find(r => r.id === order.request_id || r.id === order.id);
             if (!linkedReq || linkedReq.status === 'DEAD') return;
 
-            let date = null;
-            if (order.created_at && order.created_at.seconds) {
-                date = new Date(order.created_at.seconds * 1000);
-            } else if (order.date) {
-                date = new Date(order.date); // Fallback string
-            }
+            const date = toDate(order.created_at) || toDate(order.date);
 
             // REVENUE CORRECTION: Only count what is actually paid.
             const collected = parseFloat(order.amount_paid) || 0;
             const total = parseFloat(order.total_price) || 0;
             const outstanding = total - collected;
 
-            if (date && date.getFullYear() === currentYear) {
-                const monthName = monthLabels[date.getMonth()];
-                revenueByMonth[monthName] += collected;
+            const cached = orderPayments[order.id];
+            if (cached && cached.list.length > 0 && Math.abs(paymentsSum(cached.list) - collected) <= 0.005) {
+                cached.list.forEach(p => entries.push({ date: p.date || date, amount: p.amount }));
+            } else {
+                entries.push({ date, amount: collected });
             }
 
             // Lookup Linked Request for details
@@ -2937,7 +3175,7 @@ function updateCharts() {
             // Collect for table
             revenueItems.push({
                 dateObj: date || new Date(0), // for sort
-                dateStr: date ? date.toLocaleDateString() : 'N/A',
+                dateStr: date ? fmtChicagoDate(date) : 'N/A',
                 custName: order.customer_name || (customers[order.customer_id]?.name) || "Unknown",
                 items: itemsStr,
                 collected: collected,
@@ -2950,23 +3188,13 @@ function updateCharts() {
             seasonalOrders.forEach(order => {
                 if (order.status !== 'CONFIRMED' && order.status !== 'COMPLETED') return;
 
-                let date = null;
-                if (order.created_at && order.created_at.seconds) {
-                    date = new Date(order.created_at.seconds * 1000);
-                } else if (order.date) {
-                    date = new Date(order.date);
-                }
-
+                const date = toDate(order.created_at) || toDate(order.date);
                 const collected = parseFloat(order.total_price) || 0;
-
-                if (date && date.getFullYear() === currentYear) {
-                    const monthName = monthLabels[date.getMonth()];
-                    revenueByMonth[monthName] += collected;
-                }
+                entries.push({ date, amount: collected });
 
                 revenueItems.push({
                     dateObj: date || new Date(0),
-                    dateStr: date ? date.toLocaleDateString() : 'N/A',
+                    dateStr: date ? fmtChicagoDate(date) : 'N/A',
                     custName: order.parent_name || "Unknown",
                     items: `Seasonal: ${order.num_sets} Sets`,
                     collected: collected,
@@ -2977,6 +3205,37 @@ function updateCharts() {
             });
         }
 
+        // Year picker (Dec 2026): every year that has revenue, plus this year. Defaults to this year, or to
+        // the latest year with revenue when this year has none yet (so it isn't blank on Jan 1).
+        const byYear = {};
+        entries.forEach(en => {
+            if (!en.date || !en.amount) return;
+            const ymd = chicagoYmd(en.date);
+            const y = ymd.slice(0, 4), m = Number(ymd.slice(5, 7)) - 1;
+            byYear[y] = byYear[y] || new Array(12).fill(0);
+            byYear[y][m] += en.amount;
+        });
+        const thisYear = chicagoTodayYmd().slice(0, 4);
+        const years = Array.from(new Set([...Object.keys(byYear), thisYear])).sort().reverse();
+        if (!selectedRevenueYear || !years.includes(selectedRevenueYear)) {
+            const withData = Object.keys(byYear).sort().reverse();
+            selectedRevenueYear = byYear[thisYear] ? thisYear : (withData[0] || thisYear);
+        }
+        const yearSelect = document.getElementById('revenue-year-select');
+        if (yearSelect) {
+            const want = years.join(',');
+            if (yearSelect.dataset.years !== want) {
+                yearSelect.innerHTML = years.map(y => `<option value="${esc(y)}">${esc(y)}</option>`).join('');
+                yearSelect.dataset.years = want;
+            }
+            yearSelect.value = selectedRevenueYear;
+        }
+        const yearValues = byYear[selectedRevenueYear] || new Array(12).fill(0);
+        const yearTotal = yearValues.reduce((a, v) => a + v, 0);
+        const titleEl = document.getElementById('revenue-chart-title');
+        if (titleEl) titleEl.textContent = `Monthly Revenue (${selectedRevenueYear}) · ${fmtMoney(yearTotal)}`;
+        const revenueByMonth = {};
+        monthLabels.forEach((m, i) => revenueByMonth[m] = Math.round(yearValues[i] * 100) / 100);
         const dataValues = monthLabels.map(m => revenueByMonth[m]);
 
         if (revenueChartInstance) {
@@ -3255,7 +3514,7 @@ function exportCSV() {
         } else if (order.step1_data) {
             itemsStr = `${order.step1_data.category}`;
         }
-        const amount = order.amount_paid || order.total_price || 0;
+        const amount = parseFloat(order.amount_paid) || 0; // cash actually collected, never the quoted total
 
         const row = [dateStr, id, custName, custEmail, itemsStr, amount].map(csvCell).join(",");
 
