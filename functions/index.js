@@ -382,6 +382,7 @@ exports.scheduledWeeklyReport = onSchedule({
 
         ordersSnapshot.forEach(doc => {
             const data = doc.data();
+            if (data.status === 'VOIDED') return; // cancelled orders are not revenue
             // Double check limit (Firestore filter is >= so it handles defaults)
             weeklyRevenue += (parseFloat(data.amount_paid) || parseFloat(data.total_price) || 0);
             ordersCount++;
