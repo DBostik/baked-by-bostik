@@ -604,7 +604,8 @@ function updateStats() {
     if (els.countRevenue) {
         // Sum of all payments (approximated by 'amount_paid' on order doc, 
         // assuming we maintain that field. Or we can default to total_price if paid is missing for backward compat)
-        let totalRevenue = orders.reduce((sum, order) => sum + (parseFloat(order.amount_paid) || 0), 0);
+        // Voided (cancelled) orders are not revenue, same rule as the monthly chart and revenue table.
+        let totalRevenue = orders.reduce((sum, order) => order.status === 'VOIDED' ? sum : sum + (parseFloat(order.amount_paid) || 0), 0);
         
         // Add Seasonal Revenue
         if (typeof seasonalOrders !== 'undefined') {
@@ -3232,6 +3233,7 @@ function exportCSV() {
     csvContent += "Date,Order ID,Customer Name,Customer Email,Items Summary,Amount Paid ($)\n";
 
     orders.forEach(order => {
+        if (order.status === 'VOIDED') return; // cancelled orders are not revenue
         let dateStr = "N/A";
         if (order.created_at && order.created_at.seconds) {
             dateStr = new Date(order.created_at.seconds * 1000).toLocaleDateString();
