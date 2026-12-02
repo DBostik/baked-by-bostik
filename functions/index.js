@@ -358,10 +358,24 @@ exports.dispatchQuoteEmail = onRequest({
 
 /**
      * 3. Scheduled Weekly Report
-     * Triggers every Monday at 9:00 AM (Timezone: America/New_York or default UTC, let's assume default for now or specify)
+     * Every Monday at 9:00 AM Chicago time. Revenue = payments received in the last 7 days (by each
+     * payment's date), not the amount paid on orders that happen to have been created this week.
      */
+const BIZ_TZ = "America/Chicago";
+// "YYYY-MM-DD" in Chicago time
+function chicagoYmd(d) {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: BIZ_TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+}
+function toJsDate(v) {
+    if (!v) return null;
+    if (typeof v.toDate === "function") return v.toDate();
+    const d = new Date(v);
+    return isNaN(d.getTime()) ? null : d;
+}
+
 exports.scheduledWeeklyReport = onSchedule({
     schedule: "every monday 09:00",
+    timeZone: BIZ_TZ,
     secrets: ["SMTP_EMAIL", "SMTP_PASSWORD"]
 }, async (event) => {
     try {
@@ -370,23 +384,24 @@ exports.scheduledWeeklyReport = onSchedule({
         const lastWeek = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
         const nextWeek = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
-        // 1. Calculate Last Week's Revenue
-        // Query orders created/paid in last 7 days
-        // Note: Ideally query by range, but for simplicity fetch recent and filter
-        const ordersSnapshot = await db.collection('orders')
-            .where('created_at', '>=', admin.firestore.Timestamp.fromDate(lastWeek))
-            .get();
+        // 1. Last week's revenue: every payment received in the last 7 days, on any order that isn't voided.
+        // (A small bakery has a few dozen orders, so reading each order's payments is cheap and needs no index.)
+        const ordersSnapshot = await db.collection('orders').get();
 
         let weeklyRevenue = 0;
-        let ordersCount = 0;
+        let ordersCount = 0; // new (non-voided) orders created in the last 7 days
 
-        ordersSnapshot.forEach(doc => {
-            const data = doc.data();
-            if (data.status === 'VOIDED') return; // cancelled orders are not revenue
-            // Double check limit (Firestore filter is >= so it handles defaults)
-            weeklyRevenue += (parseFloat(data.amount_paid) || parseFloat(data.total_price) || 0);
-            ordersCount++;
+        const liveOrders = ordersSnapshot.docs.filter(d => d.data().status !== 'VOIDED'); // cancelled orders are not revenue
+        liveOrders.forEach(d => {
+            const created = toJsDate(d.data().created_at);
+            if (created && created >= lastWeek) ordersCount++;
         });
+        const paymentSnaps = await Promise.all(liveOrders.map(d => d.ref.collection('payments').get()));
+        paymentSnaps.forEach(snap => snap.forEach(p => {
+            const pd = p.data();
+            const paidAt = toJsDate(pd.date);
+            if (paidAt && paidAt >= lastWeek && paidAt <= now) weeklyRevenue += (parseFloat(pd.amount) || 0);
+        }));
 
         // 2. Get Upcoming Orders (Next 7 Days)
         // Query requests where event_date is between today and next week
@@ -397,8 +412,9 @@ exports.scheduledWeeklyReport = onSchedule({
             .get();
 
         const upcomingOrders = [];
-        const nextWeekStr = nextWeek.toISOString().slice(0, 10);
-        const todayStr = now.toISOString().slice(0, 10);
+        // Event dates are stored as "YYYY-MM-DD"; compare against Chicago calendar dates, not UTC
+        const nextWeekStr = chicagoYmd(nextWeek);
+        const todayStr = chicagoYmd(now);
 
         requestsSnapshot.forEach(doc => {
             const data = doc.data();
@@ -419,9 +435,9 @@ exports.scheduledWeeklyReport = onSchedule({
         const revenueFormatted = `$${weeklyRevenue.toFixed(2)}`;
 
         let reportText = `Weekly Bakery Performance Report\n\n`;
-        reportText += `--- Last Week (since ${lastWeek.toLocaleDateString()}) ---\n`;
+        reportText += `--- Last Week (since ${lastWeek.toLocaleDateString("en-US", { timeZone: BIZ_TZ })}) ---\n`;
         reportText += `Revenue Collected: ${revenueFormatted}\n`;
-        reportText += `Orders Processed: ${ordersCount}\n\n`;
+        reportText += `New Orders Booked: ${ordersCount}\n\n`;
 
         reportText += `--- Upcoming Week (Next 7 Days) ---\n`;
         if (upcomingOrders.length === 0) {

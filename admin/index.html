@@ -327,6 +327,7 @@
                             <span class="stat-number" id="count-conversion">0%</span>
                         </div>
                     </div>
+                    <div id="lost-reasons-summary" style="font-size:0.85rem; color:#6b7280; margin:-0.5rem 0 1rem;"></div>
 
                     <div id="requests-list-view" class="table-card">
                         <table class="data-table">
@@ -528,8 +529,13 @@
                         <!-- Revenue Chart -->
                         <div class="chart-card"
                             style="background: white; padding: 1.5rem; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">
-                            <h3 id="revenue-chart-title" style="margin-top:0; color:#374151; font-size:1.1rem;">Monthly
-                                Revenue</h3>
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.5rem;">
+                                <h3 id="revenue-chart-title" style="margin:0; color:#374151; font-size:1.1rem;">Monthly
+                                    Revenue</h3>
+                                <label for="revenue-year-select" class="sr-only" style="position:absolute; left:-9999px;">Year</label>
+                                <select id="revenue-year-select" title="Choose a year"
+                                    style="padding:0.25rem 0.5rem; border:1px solid #e5e7eb; border-radius:4px; font-family:inherit;"></select>
+                            </div>
                             <div style="position: relative; height: 300px; width: 100%;">
                                 <canvas id="revenueChart"></canvas>
                             </div>
@@ -1126,6 +1132,13 @@
                             <textarea id="edit-cust-address" rows="2"
                                 style="width:100%; padding:0.5rem; border:1px solid #e5e7eb; border-radius:4px;"></textarea>
                         </div>
+
+                        <div class="form-group" style="margin-bottom:1rem;">
+                            <label for="edit-cust-notes"
+                                style="display:block; margin-bottom:0.5rem; font-weight:500;">Customer notes</label>
+                            <textarea id="edit-cust-notes" rows="3" placeholder="Spouse's name, preferences, why they didn't order... (not order details)"
+                                style="width:100%; padding:0.5rem; border:1px solid #e5e7eb; border-radius:4px;"></textarea>
+                        </div>
                     </form>
 
                     <!-- HISTORY SECTION -->
@@ -1181,6 +1194,13 @@
                             style="width:100%; padding:0.5rem; border:1px solid #e5e7eb; border-radius:4px;">
                     </div>
 
+                    <div class="form-group" style="margin-bottom:1rem;">
+                        <label for="deposit-date"
+                            style="display:block; margin-bottom:0.5rem; font-weight:500;">Date received</label>
+                        <input type="date" id="deposit-date"
+                            style="width:100%; padding:0.5rem; border:1px solid #e5e7eb; border-radius:4px;">
+                    </div>
+
                     <button type="submit" class="btn-primary"
                         style="width:100%; background-color: #10b981; border-color: #10b981;">Confirm & Book</button>
                 </form>
@@ -1214,6 +1234,13 @@
                         <label for="payment-note"
                             style="display:block; margin-bottom:0.5rem; font-weight:500;">Note</label>
                         <input type="text" id="payment-note" value="Subsequent Payment"
+                            style="width:100%; padding:0.5rem; border:1px solid #e5e7eb; border-radius:4px;">
+                    </div>
+
+                    <div class="form-group" style="margin-bottom:1rem;">
+                        <label for="payment-date"
+                            style="display:block; margin-bottom:0.5rem; font-weight:500;">Date received</label>
+                        <input type="date" id="payment-date" required
                             style="width:100%; padding:0.5rem; border:1px solid #e5e7eb; border-radius:4px;">
                     </div>
 
@@ -1406,7 +1433,7 @@
 
     <!-- SortableJS -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.0/Sortable.min.js"></script>
-    <script type="module" src="/admin/admin.js?v=2"></script>
+    <script type="module" src="/admin/admin.js?v=3"></script>
     <!-- Costing module (Milestone 24). One entry file; it imports the others so each runs once. -->
     <script type="module" src="/admin/costing-main.js"></script>
 </body>
