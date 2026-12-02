@@ -10,7 +10,7 @@ You mentioned you are on the **Blaze (Pay as you go)** plan.
     *   **Real-world cost**: Likely $0.00 or pennies per month unless you have thousands of orders.
 
 ## 2. Hostinger Email Setup
-**Is Hostinger sufficient?** Yes, absolutely. You only need a basic email account (e.g., `orders@bakedbybostik.com`) that supports SMTP. All paid Hostinger email plans support this.
+**Is Hostinger sufficient?** Yes, absolutely. You only need a basic email account (e.g., `hello@bakedbybostik.com`) that supports SMTP. All paid Hostinger email plans support this.
 
 **Steps to Get Credentials:**
 1.  Log in to your Hostinger Control Panel.

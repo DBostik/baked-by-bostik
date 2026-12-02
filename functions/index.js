@@ -327,8 +327,8 @@ exports.dispatchQuoteEmail = onRequest({
         }
 
         const mailOptions = {
-            // From stays the Hostinger alias that already sends. Replies, and a full copy with the PDF, go to hello@.
-            from: `"Baked By Bostik" <orders@bakedbybostik.com>`,
+            // From matches the Hostinger login (SMTP_EMAIL / hello@). Replies, and a full copy with the PDF, go to hello@.
+            from: `"Baked By Bostik" <${SMTP_EMAIL}>`,
             replyTo: "hello@bakedbybostik.com",
             to: customerEmail,
             bcc: "hello@bakedbybostik.com",
@@ -509,7 +509,7 @@ exports.onNewOrderRequest = onDocumentCreated({
         const phone = data.step1_data?.phone || "Not provided";
 
         await transporter.sendMail({
-            from: '"BBB Order System" <orders@bakedbybostik.com>',
+            from: `"BBB Order System" <${SMTP_EMAIL}>`,
             to: "hello@bakedbybostik.com",
             subject: `🎂 New Order Request: ${name} — ${category}`,
             html: `
