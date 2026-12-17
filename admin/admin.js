@@ -10,6 +10,10 @@ import { getFirestore, collection, query, orderBy, onSnapshot, doc, getDoc, setD
 import { getStorage, ref, getDownloadURL, uploadBytes, deleteObject } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-storage.js";
 import { firebaseConfig } from '../js/firebase-config.js';
 import { toUploadablePhoto, isHeicUrl, urlHoldsHeic } from './photo-convert.js';
+import {
+    REFUND_METHODS, round2, signedPaymentAmount, orderGrossPaid, orderAmountRefunded, orderNetCollected,
+    orderBalanceDue, refundAvailable, refundRejection, orderAfterRefund, revenueCashEntries, sumNetRevenue
+} from './order-money.js';
 
 
 // Init Firebase
@@ -69,7 +73,10 @@ function toDate(v) {
     const d = new Date(v);
     return isNaN(d.getTime()) ? null : d;
 }
-function fmtMoney(n) { return '$' + (Number(n) || 0).toFixed(2); }
+function fmtMoney(n) {
+    const v = Number(n) || 0;
+    return (v < 0 ? '-$' : '$') + Math.abs(v).toFixed(2);
+}
 function fmtChicagoDate(d) { return d ? d.toLocaleDateString(undefined, { timeZone: BIZ_TZ }) : 'N/A'; }
 
 // Reasons a lead did not move forward (requests.lost_reason). Only shown for DEAD requests.
@@ -202,6 +209,14 @@ const els = {
     paymentNote: document.getElementById('payment-note'),
     paymentDate: document.getElementById('payment-date'),
     paymentMethod: document.getElementById('payment-method'),
+    // Record Refund (partial; does not void the order)
+    refundModal: document.getElementById('refund-modal'),
+    refundForm: document.getElementById('refund-form'),
+    refundOrderId: document.getElementById('refund-order-id'),
+    refundAmount: document.getElementById('refund-amount'),
+    refundNote: document.getElementById('refund-note'),
+    refundDate: document.getElementById('refund-date'),
+    refundMethod: document.getElementById('refund-method'),
     // Mobile Nav
     mobileMenuBtn: document.getElementById('mobile-menu-btn'),
     sidebarOverlay: document.getElementById('sidebar-overlay'),
@@ -258,6 +273,7 @@ async function initDashboard(user) {
     
     // Init Record Payment (Milestone 23 Phase 4)
     initRecordPaymentLogic();
+    initRecordRefundLogic();
 
     // Init Analytics (Milestone 5)
     initAnalyticsLogic();
@@ -279,6 +295,15 @@ async function initDashboard(user) {
         if (paymentCloseBtn) {
             paymentCloseBtn.addEventListener('click', () => {
                 els.paymentModal.classList.add('hidden');
+            });
+        }
+    }
+
+    if (els.refundModal) {
+        const refundCloseBtn = els.refundModal.querySelector('.close-modal');
+        if (refundCloseBtn) {
+            refundCloseBtn.addEventListener('click', () => {
+                els.refundModal.classList.add('hidden');
             });
         }
     }
@@ -647,10 +672,9 @@ function updateStats() {
 
     // Revenue Stat (Milestone 4 - Refined: Cash Collected)
     if (els.countRevenue) {
-        // Sum of all payments (approximated by 'amount_paid' on order doc, 
-        // assuming we maintain that field. Or we can default to total_price if paid is missing for backward compat)
-        // Voided (cancelled) orders are not revenue, same rule as the monthly chart and revenue table.
-        let totalRevenue = orders.reduce((sum, order) => order.status === 'VOIDED' ? sum : sum + (parseFloat(order.amount_paid) || 0), 0);
+        // Net cash collected: amount_paid minus any partial refunds. Voided orders are not revenue.
+        // Orders with no amount_refunded count exactly as they did before (the whole amount_paid).
+        let totalRevenue = sumNetRevenue(orders);
         
         // Add Seasonal Revenue
         if (typeof seasonalOrders !== 'undefined') {
@@ -674,19 +698,32 @@ function updateStats() {
 let unsubscribeOrders = null;
 
 // --- Payments cache (Dec 2026): orders/{id}/payments, read once per order and again whenever the order's
-// amount_paid or updated_at changes. Feeds the monthly chart (revenue by payment date) and request details.
-let orderPayments = {}; // orderId -> { key, list: [{ id, amount, date, method, note }], retried }
-function paymentsKey(o) { return `${o.updated_at?.seconds ?? String(o.updated_at || '')}|${o.amount_paid}`; }
-function paymentsSum(list) { return list.reduce((s, p) => s + (parseFloat(p.amount) || 0), 0); }
+// amount_paid, amount_refunded, or updated_at changes. Feeds the monthly chart (revenue by payment date)
+// and request details. Amounts in the cache are signed: a refund is negative.
+let orderPayments = {}; // orderId -> { key, list: [{ id, amount, kind, date, method, note }], retried }
+function paymentsKey(o) { return `${o.updated_at?.seconds ?? String(o.updated_at || '')}|${o.amount_paid}|${o.amount_refunded || 0}`; }
+function paymentsSum(list) { return round2(list.reduce((s, p) => s + (Number(p.amount) || 0), 0)); }
 async function loadOrderPayments(order, retried = false) {
     try {
         const snap = await getDocs(collection(db, "orders", order.id, "payments"));
         const list = [];
-        snap.docs.forEach(d => { const p = d.data(); list.push({ id: d.id, amount: parseFloat(p.amount) || 0, date: toDate(p.date), method: p.method || '', note: p.note || '' }); });
+        snap.docs.forEach(d => {
+            const p = d.data();
+            const amount = signedPaymentAmount(p);
+            list.push({
+                id: d.id,
+                amount,
+                kind: p.kind === 'refund' || amount < 0 ? 'refund' : 'payment',
+                date: toDate(p.date),
+                method: p.method || '',
+                note: p.note || ''
+            });
+        });
         list.sort((a, b) => (a.date?.getTime() || 0) - (b.date?.getTime() || 0));
         orderPayments[order.id] = { key: paymentsKey(order), list, retried };
         // A brand-new order can be read a moment before its first payment lands; look once more.
-        if (!retried && Math.abs(paymentsSum(list) - (parseFloat(order.amount_paid) || 0)) > 0.005) {
+        // Compare to net collected so a refund (negative row) still counts as reconciled.
+        if (!retried && Math.abs(paymentsSum(list) - orderNetCollected(order)) > 0.005) {
             setTimeout(() => {
                 const cur = orders.find(o => o.id === order.id);
                 if (cur) loadOrderPayments(cur, true).then(onPaymentsLoaded);
@@ -759,8 +796,14 @@ function renderLedgerTable() {
     sortedOrders.forEach(o => {
         const dateStr = o.created_at ? new Date(o.created_at.seconds * 1000).toLocaleDateString() : (o.date || 'N/A');
         const amountTotal = parseFloat(o.total_price) || 0;
-        const amountPaid = parseFloat(o.amount_paid) || 0;
+        const grossPaid = orderGrossPaid(o);
+        const refunded = orderAmountRefunded(o);
+        const netCollected = orderNetCollected(o);
         const status = o.status || 'ACTIVE';
+        // No refund: the cell is the same amount_paid figure as before. With a refund, the figure is net cash.
+        const collectedCell = refunded > 0.004
+            ? `<div style="font-weight:600;">${esc(fmtMoney(netCollected))}</div><div class="text-muted" style="font-size:0.75rem;">Paid ${esc(fmtMoney(grossPaid))} · <span class="badge-refund">Refund</span> ${esc(fmtMoney(refunded))}</div>`
+            : esc(fmtMoney(grossPaid));
 
         // Human-readable customer name lookup
         const custName = customers[o.customer_id]?.name || o.customer_name || 'Unknown';
@@ -772,8 +815,8 @@ function renderLedgerTable() {
         tr.innerHTML = `
             <td>${dateStr}</td>
             <td><strong>${esc(displayId)}</strong></td>
-            <td>$${amountTotal.toFixed(2)}</td>
-            <td>$${amountPaid.toFixed(2)}</td>
+            <td>${esc(fmtMoney(amountTotal))}</td>
+            <td>${collectedCell}</td>
             <td><span class="status-badge status-${esc(status)}">${esc(status)}</span></td>
             <td>
                 <button class="btn-sm btn-delete-order" data-id="${esc(o.id)}" style="color:#dc2626; background:none; border:none; text-decoration:underline; font-size:0.8rem; cursor:pointer;" title="Permanently delete this order and its payments">Delete order</button>
@@ -1150,35 +1193,56 @@ function paymentRowsHtml(orderId) {
     if (!cached) return '<p class="text-muted text-sm">Loading payments…</p>';
     if (cached.list.length === 0) return '<p class="text-muted text-sm">No payments recorded yet.</p>';
     return `<table class="data-table" style="width:100%; font-size:0.85rem;">
-        <thead><tr><th>Date received</th><th>Amount</th><th>Method</th><th>Note</th></tr></thead>
-        <tbody>${cached.list.map(p => `<tr><td>${esc(fmtChicagoDate(p.date))}</td><td>${esc(fmtMoney(p.amount))}</td><td>${esc(p.method || '-')}</td><td>${esc(p.note || '')}</td></tr>`).join('')}</tbody>
+        <thead><tr><th>Date</th><th>Amount</th><th>Method</th><th>Note</th></tr></thead>
+        <tbody>${cached.list.map(p => {
+            const refund = p.kind === 'refund' || (Number(p.amount) || 0) < 0;
+            const amountStyle = refund ? ' style="color:#b91c1c; font-weight:600;"' : '';
+            const badge = refund ? ' <span class="badge-refund">Refund</span>' : '';
+            return `<tr><td>${esc(fmtChicagoDate(p.date))}</td><td${amountStyle}>${esc(fmtMoney(p.amount))}${badge}</td><td>${esc(p.method || '-')}</td><td>${esc(p.note || '')}</td></tr>`;
+        }).join('')}</tbody>
     </table>`;
+}
+// Paid is gross cash received. Balance due is the quote minus that, so a partial refund does not
+// make a paid order look unpaid. Refunded and net collected appear only once a refund exists.
+function paymentsSummaryHtml(order) {
+    const total = round2(parseFloat(order.total_price) || 0);
+    const gross = orderGrossPaid(order);
+    const refunded = orderAmountRefunded(order);
+    const net = orderNetCollected(order);
+    const diff = orderBalanceDue(order);
+    const balanceLabel = diff < -0.004 ? 'Overpaid' : 'Balance due';
+    const balanceColor = diff > 0.004 ? '#dc2626' : (diff < -0.004 ? '#d97706' : '#10b981');
+    const refundedHtml = refunded > 0.004 ? `
+                        <div class="info-group"><label>Refunded</label><div class="info-value text-lg" style="color:#b91c1c;">${esc(fmtMoney(refunded))}</div></div>
+                        <div class="info-group"><label>Net collected</label><div class="info-value text-lg">${esc(fmtMoney(net))}</div></div>` : '';
+    return `
+                    <div style="display:flex; gap:2rem; flex-wrap:wrap; margin-bottom:0.75rem;">
+                        <div class="info-group"><label>Order total</label><div class="info-value text-lg">${esc(fmtMoney(total))}</div></div>
+                        <div class="info-group"><label>Paid</label><div class="info-value text-lg" style="color:#10b981;">${esc(fmtMoney(gross))}</div></div>
+                        ${refundedHtml}
+                        <div class="info-group"><label>${balanceLabel}</label><div class="info-value text-lg" style="color:${balanceColor}; font-weight:bold;">${esc(fmtMoney(Math.abs(diff)))}</div></div>
+                    </div>`;
 }
 function paymentsCardHtml(req) {
     const order = linkedOrderFor(req);
     if (!order) return '';
-    const total = parseFloat(order.total_price) || 0;
-    const paid = parseFloat(order.amount_paid) || 0;
-    const diff = Math.round((total - paid) * 100) / 100;
-    const balanceLabel = diff < 0 ? 'Overpaid' : 'Balance due';
-    const balanceColor = diff > 0 ? '#dc2626' : (diff < 0 ? '#d97706' : '#10b981');
     return `
             <div class="modal-card full-width">
                 <div class="modal-card-header">PAYMENTS${order.status === 'VOIDED' ? ' <span class="status-badge status-VOIDED" style="margin-left:0.5rem;">VOIDED</span>' : ''}</div>
                 <div class="modal-card-body">
-                    <div style="display:flex; gap:2rem; flex-wrap:wrap; margin-bottom:0.75rem;">
-                        <div class="info-group"><label>Order total</label><div class="info-value text-lg">${esc(fmtMoney(total))}</div></div>
-                        <div class="info-group"><label>Paid</label><div class="info-value text-lg" style="color:#10b981;">${esc(fmtMoney(paid))}</div></div>
-                        <div class="info-group"><label>${balanceLabel}</label><div class="info-value text-lg" style="color:${balanceColor}; font-weight:bold;">${esc(fmtMoney(Math.abs(diff)))}</div></div>
-                    </div>
+                    <div id="modal-payments-summary">${paymentsSummaryHtml(order)}</div>
                     <div id="modal-payments-list" data-order-id="${esc(order.id)}">${paymentRowsHtml(order.id)}</div>
                 </div>
             </div>`;
 }
-// Refresh just the payments list in an open request modal (keeps anything typed in the notes box)
+// Refresh the payments summary and list in an open request modal (keeps anything typed in the notes box)
 function refreshModalPayments() {
     const box = document.getElementById('modal-payments-list');
-    if (box && box.dataset.orderId) box.innerHTML = paymentRowsHtml(box.dataset.orderId);
+    if (!box || !box.dataset.orderId) return;
+    const order = orders.find(o => o.id === box.dataset.orderId);
+    const summary = document.getElementById('modal-payments-summary');
+    if (order && summary) summary.innerHTML = paymentsSummaryHtml(order);
+    box.innerHTML = paymentRowsHtml(box.dataset.orderId);
 }
 // "Reason not moving forward": only for DEAD requests. Stored as requests.lost_reason / lost_reason_other.
 function lostReasonCardHtml(req) {
@@ -1716,6 +1780,8 @@ function updateModalFooter(req) { // No changes needed
     // Right Side: Actions
     const rightDiv = document.createElement('div');
     rightDiv.style.display = 'flex';
+    rightDiv.style.flexWrap = 'wrap';
+    rightDiv.style.justifyContent = 'flex-end';
     rightDiv.style.gap = '8px';
     footer.appendChild(rightDiv);
 
@@ -1744,20 +1810,34 @@ function updateModalFooter(req) { // No changes needed
         if (linkedOrder) {
             if (linkedOrder.status !== 'VOIDED') {
                 const btnPayment = document.createElement('button');
+                btnPayment.type = 'button';
                 btnPayment.className = 'btn-primary';
-                btnPayment.style.cssText = 'margin-right: 0.5rem; background:#3b82f6; border-color:#3b82f6;';
+                btnPayment.style.cssText = 'background:#3b82f6; border-color:#3b82f6;';
                 btnPayment.innerText = 'Record Payment';
                 btnPayment.onclick = () => {
                     openPaymentModal(linkedOrder.id);
                 };
                 rightDiv.appendChild(btnPayment);
 
+                const btnRefund = document.createElement('button');
+                btnRefund.type = 'button';
+                btnRefund.className = 'btn-primary';
+                btnRefund.style.cssText = 'background:#d97706; border-color:#d97706;';
+                btnRefund.innerText = 'Record Refund';
+                btnRefund.title = 'Return part of what was collected. Does not cancel the order or increase the balance due.';
+                btnRefund.onclick = () => {
+                    openRefundModal(linkedOrder.id);
+                };
+                rightDiv.appendChild(btnRefund);
+
                 const btnVoid = document.createElement('button');
+                btnVoid.type = 'button';
                 btnVoid.className = 'btn-secondary';
-                btnVoid.style.cssText = 'margin-right: 0.5rem; background:#fee2e2; color:#b91c1c; border-color:#fca5a5;';
-                btnVoid.innerText = 'Void Order / Refund';
+                btnVoid.style.cssText = 'background:#fee2e2; color:#b91c1c; border-color:#fca5a5;';
+                btnVoid.innerText = 'Void Order';
+                btnVoid.title = 'Cancel the whole order and remove it from revenue.';
                 btnVoid.onclick = async () => {
-                    if (confirm('Are you sure you want to VOID this order?')) {
+                    if (confirm('Void this order? The whole order will be cancelled and removed from revenue. To return only part of what the customer paid, use Record Refund instead.')) {
                         try {
                             const orderRef = doc(db, 'orders', linkedOrder.id);
                             await updateDoc(orderRef, { status: 'VOIDED' });
@@ -2335,10 +2415,11 @@ async function generatePDF() {
         // order gets the new total and balance, so the order never shows a stale total or a fake overpayment.
         const linkedOrderForQuote = orders.find(o => (o.request_id === currentQuoteRequest.id || o.id === currentQuoteRequest.id) && o.status !== 'VOIDED');
         if (linkedOrderForQuote && Math.abs((parseFloat(linkedOrderForQuote.total_price) || 0) - quoteTotalValue) > 0.005) {
-            const paidSoFar = parseFloat(linkedOrderForQuote.amount_paid) || 0;
+            // Balance stays quote minus gross payments. A partial refund is not credited back onto the bill.
+            const paidSoFar = orderGrossPaid(linkedOrderForQuote);
             await updateDoc(doc(db, "orders", linkedOrderForQuote.id), {
                 total_price: quoteTotalValue,
-                balance_due: Math.round((quoteTotalValue - paidSoFar) * 100) / 100,
+                balance_due: orderBalanceDue({ total_price: quoteTotalValue, amount_paid: paidSoFar }),
                 updated_at: new Date()
             });
         }
@@ -2979,8 +3060,8 @@ function initRecordDepositLogic() {
                 customer_id: custId,
                 request_id: reqId,
                 total_price: total,
-                amount_paid: amount, // Track collected cash
-                balance_due: total - amount,
+                amount_paid: amount, // Gross cash received. Partial refunds later live in amount_refunded.
+                balance_due: orderBalanceDue({ total_price: total, amount_paid: amount }),
                 status: 'OPEN',
                 created_at: new Date(),
                 updated_at: new Date()
@@ -3068,6 +3149,7 @@ function initRecordPaymentLogic() {
             // Create Payment Sub-Document
             const paymentData = {
                 amount: amount,
+                kind: 'payment',
                 date: chicagoNoon(receivedYmd), // the day it was received (noon Chicago time)
                 entered_at: new Date(),
                 note: note || 'Payment',
@@ -3075,14 +3157,14 @@ function initRecordPaymentLogic() {
             };
             await addDoc(collection(db, "orders", orderId, "payments"), paymentData);
 
-            // Update parent order
-            const currentPaid = parseFloat(orderData.amount_paid) || 0;
-            const newPaid = currentPaid + amount;
+            // Update parent order. amount_paid stays gross; a later refund does not reduce it.
+            const currentPaid = orderGrossPaid(orderData);
+            const newPaid = round2(currentPaid + amount);
             const total = parseFloat(orderData.total_price) || 0;
 
             await updateDoc(orderRef, {
                 amount_paid: newPaid,
-                balance_due: total - newPaid,
+                balance_due: orderBalanceDue({ total_price: total, amount_paid: newPaid }),
                 updated_at: new Date()
             });
 
@@ -3093,6 +3175,99 @@ function initRecordPaymentLogic() {
         } catch (error) {
             console.error("Error recording payment:", error);
             alert("Error: " + error.message);
+        } finally {
+            btn.textContent = originalText;
+            btn.disabled = false;
+        }
+    });
+}
+
+function openRefundModal(orderId) {
+    if (!els.refundModal) return;
+    const order = orders.find(o => o.id === orderId);
+    if (!order || order.status === 'VOIDED') return;
+    els.refundOrderId.value = orderId;
+    els.refundAmount.value = '';
+    els.refundNote.value = '';
+    if (els.refundMethod) els.refundMethod.value = 'Venmo';
+    if (els.refundDate) { els.refundDate.value = chicagoTodayYmd(); els.refundDate.max = chicagoTodayYmd(); }
+    const available = refundAvailable(order);
+    if (els.refundAmount) els.refundAmount.max = available > 0 ? available.toFixed(2) : '0.00';
+    const summary = document.getElementById('refund-summary');
+    if (summary) {
+        const owed = orderBalanceDue(order);
+        const owedText = owed < -0.004
+            ? `Overpaid by ${fmtMoney(Math.abs(owed))}.`
+            : `Balance due stays ${fmtMoney(Math.max(0, owed))}.`;
+        const already = orderAmountRefunded(order);
+        summary.textContent = `Collected ${fmtMoney(orderGrossPaid(order))}`
+            + (already > 0.004 ? ` · already refunded ${fmtMoney(already)}` : '')
+            + ` · available to refund ${fmtMoney(available)}. ${owedText} A refund does not add that money back onto what the customer owes.`;
+    }
+    els.refundModal.classList.remove('hidden');
+}
+
+function initRecordRefundLogic() {
+    if (!els.refundForm) return;
+
+    els.refundForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+
+        const btn = els.refundForm.querySelector('button[type="submit"]');
+        const originalText = btn.textContent;
+        btn.textContent = 'Processing...';
+        btn.disabled = true;
+
+        try {
+            const orderId = els.refundOrderId.value;
+            const amount = round2(parseFloat(els.refundAmount.value));
+            const note = els.refundNote.value.trim();
+            const method = els.refundMethod.value;
+            const issuedYmd = els.refundDate ? els.refundDate.value : chicagoTodayYmd();
+
+            if (!orderId) throw new Error('Missing order.');
+            if (!issuedYmd) throw new Error('Please enter the date the refund was issued.');
+            if (!note) throw new Error('Enter a reason for the refund.');
+            if (!REFUND_METHODS.includes(method)) throw new Error('Choose how the refund was sent.');
+
+            const orderRef = doc(db, 'orders', orderId);
+            const orderSnap = await getDoc(orderRef);
+            if (!orderSnap.exists()) throw new Error('Order not found.');
+            const orderData = orderSnap.data();
+            if (orderData.status === 'VOIDED') {
+                throw new Error('This order is voided. Voiding already removes it from revenue. Record a refund only on an order that is still open.');
+            }
+            const rejection = refundRejection(orderData, amount);
+            if (rejection) throw new Error(rejection);
+
+            const after = orderAfterRefund(orderData, amount);
+            // The payment row and the order totals commit together, so revenue never counts a refund the order does not know about.
+            const batch = writeBatch(db);
+            batch.set(doc(collection(db, 'orders', orderId, 'payments')), {
+                amount: -amount,
+                kind: 'refund',
+                date: chicagoNoon(issuedYmd),
+                entered_at: new Date(),
+                note,
+                method
+            });
+            batch.update(orderRef, {
+                amount_refunded: after.amount_refunded,
+                balance_due: after.balance_due,
+                updated_at: new Date()
+            });
+            await batch.commit();
+
+            const owed = after.balance_due;
+            const owedText = owed < -0.004
+                ? `The customer is overpaid by ${fmtMoney(Math.abs(owed))}.`
+                : `The customer still owes ${fmtMoney(Math.max(0, owed))}.`;
+            alert(`Refund of ${fmtMoney(amount)} recorded. Net collected is now ${fmtMoney(after.net_collected)}. ${owedText}`);
+            els.refundModal.classList.add('hidden');
+            refreshModalPayments();
+        } catch (error) {
+            console.error('Error recording refund:', error);
+            alert('Error: ' + error.message);
         } finally {
             btn.textContent = originalText;
             btn.disabled = false;
@@ -3144,9 +3319,10 @@ function updateCharts() {
 
         // For Table
         const revenueItems = [];
-        // Every dollar collected, dated: each payment's own date (Dec 2026), or the order's created date
-        // for orders whose payment records are missing or don't add up to amount_paid. Either way the
-        // amounts add up to the same amount_paid the Revenue total uses.
+        // Every dollar of net cash, dated: each payment's own date, with refunds as negative amounts
+        // on the day they were issued. If the payment rows are missing or don't add up to net collected,
+        // the net total is placed on the order date. Either way the amounts add up to the same net the
+        // Revenue total uses. Balance due stays quote minus gross payments, so a refund is not "still owed".
         const entries = [];
 
         orders.forEach(order => {
@@ -3157,17 +3333,12 @@ function updateCharts() {
 
             const date = toDate(order.created_at) || toDate(order.date);
 
-            // REVENUE CORRECTION: Only count what is actually paid.
-            const collected = parseFloat(order.amount_paid) || 0;
-            const total = parseFloat(order.total_price) || 0;
-            const outstanding = total - collected;
+            const collected = orderNetCollected(order);
+            const refunded = orderAmountRefunded(order);
+            const outstanding = orderBalanceDue(order);
 
             const cached = orderPayments[order.id];
-            if (cached && cached.list.length > 0 && Math.abs(paymentsSum(cached.list) - collected) <= 0.005) {
-                cached.list.forEach(p => entries.push({ date: p.date || date, amount: p.amount }));
-            } else {
-                entries.push({ date, amount: collected });
-            }
+            revenueCashEntries(order, cached ? cached.list : null, date).forEach(entry => entries.push(entry));
 
             // Lookup Linked Request for details
             const itemsStr = linkedReq ? (linkedReq.step1_data?.category || "Custom Order") : "Unknown Request";
@@ -3179,6 +3350,7 @@ function updateCharts() {
                 custName: order.customer_name || (customers[order.customer_id]?.name) || "Unknown",
                 items: itemsStr,
                 collected: collected,
+                refunded: refunded,
                 outstanding: outstanding,
                 reqId: order.request_id // Store for click handler
             });
@@ -3247,7 +3419,7 @@ function updateCharts() {
                 data: {
                     labels: monthLabels,
                     datasets: [{
-                        label: 'Cash Collected ($)',
+                        label: 'Net collected ($)',
                         data: dataValues,
                         backgroundColor: '#10b981',
                         borderRadius: 4
@@ -3308,14 +3480,17 @@ function updateCharts() {
                         }
                     };
 
-                    const outstandingClass = item.outstanding > 0 ? 'color: #ef4444; font-weight:bold;' : 'color: #d1d5db;';
+                    const outstandingClass = item.outstanding > 0.004 ? 'color: #ef4444; font-weight:bold;' : 'color: #d1d5db;';
+                    const refundNote = item.refunded > 0.004
+                        ? `<div style="color:#b91c1c; font-size:0.75rem; font-weight:600;">Refunded ${esc(fmtMoney(item.refunded))}</div>`
+                        : '';
 
                     tr.innerHTML = `
                         <td>${esc(item.dateStr)}</td>
                         <td><strong>${esc(item.custName)}</strong></td>
                         <td>${esc(item.items)}</td>
-                        <td style="color: #10b981; font-weight:bold;">$${item.collected.toFixed(2)}</td>
-                        <td style="${outstandingClass}">$${item.outstanding.toFixed(2)}</td>
+                        <td style="color: #10b981; font-weight:bold;">${esc(fmtMoney(item.collected))}${refundNote}</td>
+                        <td style="${outstandingClass}">${esc(fmtMoney(item.outstanding))}</td>
                     `;
                     tableBody.appendChild(tr);
                 });
@@ -3489,7 +3664,9 @@ function exportCSV() {
     }
 
     let csvContent = "data:text/csv;charset=utf-8,";
-    csvContent += "Date,Order ID,Customer Name,Customer Email,Items Summary,Amount Paid ($)\n";
+    // Amount Paid stays gross cash received. Net Collected is what to sum for revenue (paid minus partial refunds).
+    // Orders with no refund have the same number in both columns.
+    csvContent += "Date,Order ID,Customer Name,Customer Email,Items Summary,Amount Paid ($),Amount Refunded ($),Net Collected ($)\n";
 
     orders.forEach(order => {
         if (order.status === 'VOIDED') return; // cancelled orders are not revenue
@@ -3514,9 +3691,11 @@ function exportCSV() {
         } else if (order.step1_data) {
             itemsStr = `${order.step1_data.category}`;
         }
-        const amount = parseFloat(order.amount_paid) || 0; // cash actually collected, never the quoted total
+        const amountPaid = orderGrossPaid(order);
+        const amountRefunded = orderAmountRefunded(order);
+        const netCollected = orderNetCollected(order);
 
-        const row = [dateStr, id, custName, custEmail, itemsStr, amount].map(csvCell).join(",");
+        const row = [dateStr, id, custName, custEmail, itemsStr, amountPaid.toFixed(2), amountRefunded.toFixed(2), netCollected.toFixed(2)].map(csvCell).join(",");
 
         csvContent += row + "\n";
     });
