@@ -11,6 +11,7 @@ const { setGlobalOptions } = require("firebase-functions/v2");
 const admin = require("firebase-admin");
 const PDFDocument = require("pdfkit");
 const nodemailer = require("nodemailer");
+const { signedPaymentAmount } = require("./payment-math");
 // const cors = require("cors")({ origin: true }); // V2 handles CORS natively
 
 admin.initializeApp();
@@ -360,6 +361,7 @@ exports.dispatchQuoteEmail = onRequest({
      * 3. Scheduled Weekly Report
      * Every Monday at 9:00 AM Chicago time. Revenue = payments received in the last 7 days (by each
      * payment's date), not the amount paid on orders that happen to have been created this week.
+     * A partial refund is a payment with kind "refund" and counts as negative cash in the week it was issued.
      */
 const BIZ_TZ = "America/Chicago";
 // "YYYY-MM-DD" in Chicago time
@@ -385,7 +387,8 @@ exports.scheduledWeeklyReport = onSchedule({
         const nextWeek = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
         // 1. Last week's revenue: every payment received in the last 7 days, on any order that isn't voided.
-        // (A small bakery has a few dozen orders, so reading each order's payments is cheap and needs no index.)
+        // Refunds (kind "refund", negative amount) reduce the week they were issued. Orders with no refund
+        // docs are unchanged. (A small bakery has a few dozen orders, so reading each order's payments is cheap.)
         const ordersSnapshot = await db.collection('orders').get();
 
         let weeklyRevenue = 0;
@@ -400,7 +403,7 @@ exports.scheduledWeeklyReport = onSchedule({
         paymentSnaps.forEach(snap => snap.forEach(p => {
             const pd = p.data();
             const paidAt = toJsDate(pd.date);
-            if (paidAt && paidAt >= lastWeek && paidAt <= now) weeklyRevenue += (parseFloat(pd.amount) || 0);
+            if (paidAt && paidAt >= lastWeek && paidAt <= now) weeklyRevenue += signedPaymentAmount(pd);
         }));
 
         // 2. Get Upcoming Orders (Next 7 Days)

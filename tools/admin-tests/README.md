@@ -16,6 +16,19 @@ python3 tools/admin-tests/harness/prepare.py
 node tools/admin-tests/harness/run-xss.js
 ```
 
+Partial refunds (`admin/order-money.js`, and the same sign rules in `functions/payment-math.js`) have a Node check with no browser and no Firebase:
+
+```
+node tools/admin-tests/test-refunds.mjs
+```
+
+The browser check that records a refund against the in-memory stubs (ledger, payments list, analytics, CSV, void) is:
+
+```
+python3 tools/admin-tests/harness/prepare.py
+node tools/admin-tests/harness/run-refund.js
+```
+
 Before the September 2026 Phase 2 fix the deployed dashboard executed the payload 84 times across those screens
 (26 on the default board view alone) and the global search threw on a customer without an email.
 
