@@ -131,6 +131,8 @@ console.log('\n== Firestore: admin, other signed-in user, pricebot ==');
   await ok('admin: create a customer with any fields (New Customer modal, addDoc)', addDoc(collection(adb, 'customers'), { name: 'Walk-in', email: 'w@x.com', phone: '1', address: '1 Main St', created_at: new Date() }));
   await ok('admin: create a manual request with any shape', setDoc(doc(adb, 'requests', 'MANUAL-1'), { customer_id: 'w@x.com', status: 'QUOTING', step1_data: { category: 'Cakes' }, created_at: new Date(), manual: true }));
   await ok('admin: write an order', setDoc(doc(adb, 'orders', 'o1'), { total_price: 100, amount_paid: 50 }));
+  await ok('admin: record a partial refund (amount_refunded + refund payment)', updateDoc(doc(adb, 'orders', 'o1'), { amount_refunded: 25, balance_due: 50 }).then(() => setDoc(doc(adb, 'orders', 'o1', 'payments', 'r1'), { amount: -25, kind: 'refund', method: 'Venmo', note: 'Quality', date: new Date() })));
+  await no('anonymous: write a refund payment', setDoc(doc(anon().firestore(), 'orders', 'o1', 'payments', 'hack'), { amount: -25, kind: 'refund' }));
   await ok('admin: delete a request', deleteDoc(doc(adb, 'requests', 'MANUAL-1')));
   const odb = other().firestore();
   await no('other signed-in user: read requests', getDocs(collection(odb, 'requests')));

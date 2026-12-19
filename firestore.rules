@@ -158,7 +158,12 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
-    // Orders Collection
+    // Orders Collection. Admin only, no public shape check.
+    // A partial refund is a payment with kind 'refund' and a negative amount, plus
+    // orders.amount_refunded (missing means 0). amount_paid stays the gross payments
+    // received. balance_due stays total_price - amount_paid, so a goodwill refund does
+    // not look like the customer still owes that money. Voiding (status VOIDED) is still
+    // how a whole order is cancelled.
     match /orders/{orderId} {
       allow read, write: if isAdmin();
       match /payments/{paymentId} {
