@@ -81,6 +81,7 @@ async function initGallery() {
 
 // Render Filter Buttons
 function renderFilters() {
+    categories = withBuiltinGalleryCategories(categories);
     filterContainer.innerHTML = '';
 
     if (window.activeTagFilter) {
