@@ -9,6 +9,7 @@ import {
 import { getFirestore, collection, query, orderBy, onSnapshot, doc, getDoc, setDoc, where, getDocs, updateDoc, deleteDoc, addDoc, serverTimestamp, writeBatch } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 import { getStorage, ref, getDownloadURL, uploadBytes, deleteObject } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-storage.js";
 import { firebaseConfig } from '../js/firebase-config.js';
+import { withBuiltinGalleryCategories } from '../js/gallery-categories.js';
 import { toUploadablePhoto, isHeicUrl, urlHoldsHeic } from './photo-convert.js';
 import {
     REFUND_METHODS, round2, signedPaymentAmount, orderGrossPaid, orderAmountRefunded, orderNetCollected,
@@ -1308,6 +1309,17 @@ async function saveLostReason(btn) {
     }
 }
 
+const CAKE_FLAVOR_OPTIONS = ['Not sure yet', 'Vanilla', 'Chocolate', 'Confetti', 'Red Velvet', 'Lemon', 'Marble', 'Other'];
+const FILLING_FLAVOR_OPTIONS = ['Not sure yet', 'Buttercream', 'Chocolate Ganache', 'Strawberry Jam', 'Cream Cheese', 'Lemon Curd', 'None'];
+
+function flavorSelectHtml(name, current, options) {
+    const value = String(current || 'Not sure yet');
+    const choices = options.includes(value) ? options : [...options, value];
+    return `<select name="${name}" style="width:100%; padding:6px; border:1px solid #ccc; border-radius:4px;">
+        ${choices.map(opt => `<option value="${esc(opt)}" ${opt === value ? 'selected' : ''}>${esc(opt)}</option>`).join('')}
+    </select>`;
+}
+
 function renderModalBody(req, cust, isEditing) {
     const s1 = req.step1_data || {};
     const s2 = req.step2_data || {};
@@ -1629,6 +1641,14 @@ function renderModalBody(req, cust, isEditing) {
                                     <option value="standard" ${s2.complexity === 'standard' ? 'selected' : ''}>Standard</option>
                                     <option value="detailed" ${s2.complexity === 'detailed' ? 'selected' : ''}>Detailed</option>
                                </select>
+                           </div>
+                           <div class="form-group">
+                               <label style="display:block; font-size:0.85rem; font-weight:500; margin-bottom:4px;">Cake Flavor</label>
+                               ${flavorSelectHtml('cake_flavor', s2.cake_flavor, CAKE_FLAVOR_OPTIONS)}
+                           </div>
+                           <div class="form-group">
+                               <label style="display:block; font-size:0.85rem; font-weight:500; margin-bottom:4px;">Filling</label>
+                               ${flavorSelectHtml('filling_flavor', s2.filling_flavor, FILLING_FLAVOR_OPTIONS)}
                            </div>
 
                       </div>
@@ -1958,6 +1978,8 @@ async function saveRequestDetails() {
             'step2_data.occasion': formData.get('occasion'),
             'step2_data.budget_range': formData.get('budget_range'),
             'step2_data.complexity': formData.get('complexity'),
+            'step2_data.cake_flavor': formData.get('cake_flavor') || 'Not sure yet',
+            'step2_data.filling_flavor': formData.get('filling_flavor') || 'Not sure yet',
 
             'step2_data.hear_about_us': formData.get('hear_about_us'),
             'step2_data.allergy_details': formData.get('allergy_details'),
@@ -2009,6 +2031,8 @@ async function saveRequestDetails() {
             req.step2_data.occasion = updates['step2_data.occasion'];
             req.step2_data.budget_range = updates['step2_data.budget_range'];
             req.step2_data.complexity = updates['step2_data.complexity']; // Added
+            req.step2_data.cake_flavor = updates['step2_data.cake_flavor'];
+            req.step2_data.filling_flavor = updates['step2_data.filling_flavor'];
             req.step2_data.notes = updates['step2_data.notes'];
             req.step2_data.add_ons = updates['step2_data.add_ons']; // Added
             req.step2_data.inspiration_images = updates['step2_data.inspiration_images']; // Added
@@ -3727,7 +3751,7 @@ let sortableInstance = null;
 async function initGallery() {
     // Fetch categories
     const categoriesSnap = await getDocs(query(collection(db, 'gallery_categories'), orderBy('sort_order')));
-    galleryCategories = categoriesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    galleryCategories = withBuiltinGalleryCategories(categoriesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
 
     // Fetch items
     const itemsSnap = await getDocs(query(collection(db, 'gallery_items'), orderBy('sort_order')));

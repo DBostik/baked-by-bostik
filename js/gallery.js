@@ -3,6 +3,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
 import { getFirestore, collection, query, where, orderBy, limit, getDocs, startAfter } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 import { firebaseConfig } from './firebase-config.js';
+import { withBuiltinGalleryCategories, findGalleryCategoryForTheme } from './gallery-categories.js';
 
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
@@ -34,7 +35,7 @@ async function initGallery() {
 
         // Fetch categories
         const categoriesSnap = await getDocs(query(collection(db, 'gallery_categories'), orderBy('sort_order')));
-        categories = categoriesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        categories = withBuiltinGalleryCategories(categoriesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
 
         // Render filter buttons
         renderFilters();
@@ -50,9 +51,9 @@ async function initGallery() {
         const urlParams = new URLSearchParams(window.location.search);
         const themeParam = urlParams.get('theme');
         if (themeParam) {
-            const matchingCategory = categories.find(cat => cat.slug === themeParam);
+            const matchingCategory = findGalleryCategoryForTheme(categories, themeParam);
             if (matchingCategory) {
-                currentFilter = themeParam;
+                currentFilter = matchingCategory.slug;
                 renderFilters();
                 await loadItems(true);
             } else {
