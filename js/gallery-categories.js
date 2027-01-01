@@ -27,6 +27,10 @@ export function withBuiltinGalleryCategories(categories) {
     return list.sort((a, b) => orderOf(a) - orderOf(b));
 }
 
+export function selectableGalleryCategories(categories) {
+    return withBuiltinGalleryCategories(categories).filter(cat => cat.slug !== 'all');
+}
+
 export function findGalleryCategoryForTheme(categories, themeParam) {
     if (!themeParam) return null;
     const theme = String(themeParam).trim().toLowerCase();

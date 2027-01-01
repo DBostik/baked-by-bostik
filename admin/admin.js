@@ -9,7 +9,7 @@ import {
 import { getFirestore, collection, query, orderBy, onSnapshot, doc, getDoc, setDoc, where, getDocs, updateDoc, deleteDoc, addDoc, serverTimestamp, writeBatch } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 import { getStorage, ref, getDownloadURL, uploadBytes, deleteObject } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-storage.js";
 import { firebaseConfig } from '../js/firebase-config.js';
-import { withBuiltinGalleryCategories } from '../js/gallery-categories.js';
+import { withBuiltinGalleryCategories, selectableGalleryCategories } from '../js/gallery-categories.js';
 import { toUploadablePhoto, isHeicUrl, urlHoldsHeic } from './photo-convert.js';
 import {
     REFUND_METHODS, round2, signedPaymentAmount, orderGrossPaid, orderAmountRefunded, orderNetCollected,
@@ -4097,7 +4097,7 @@ function renderGalleryFilters() {
     const container = document.getElementById('admin-gallery-filters');
     container.innerHTML = '';
 
-    galleryCategories.forEach(cat => {
+    withBuiltinGalleryCategories(galleryCategories).forEach(cat => {
         const btn = document.createElement('button');
         btn.className = 'filter-btn' + (cat.slug === currentGalleryFilter ? ' active' : '');
         btn.textContent = cat.label;
@@ -4259,7 +4259,8 @@ function openUploadModal() {
     // Populate category checkboxes
     const container = document.getElementById('upload-category-checkboxes');
     container.innerHTML = '';
-    galleryCategories.filter(c => c.slug !== 'all').forEach(cat => {
+    galleryCategories = withBuiltinGalleryCategories(galleryCategories);
+    selectableGalleryCategories(galleryCategories).forEach(cat => {
         const label = document.createElement('label');
         label.style.cssText = 'display:flex; align-items:center; gap:0.5rem; padding:0.5rem; border:1px solid #e5e7eb; border-radius:4px; cursor:pointer; height:100%; box-sizing:border-box; word-break:break-word;';
         const checkbox = document.createElement('input');
@@ -4420,7 +4421,8 @@ function openEditImageModal(imageId) {
     // Populate category checkboxes
     const container = document.getElementById('edit-image-category-checkboxes');
     container.innerHTML = '';
-    galleryCategories.filter(c => c.slug !== 'all').forEach(cat => {
+    galleryCategories = withBuiltinGalleryCategories(galleryCategories);
+    selectableGalleryCategories(galleryCategories).forEach(cat => {
         const label = document.createElement('label');
         label.style.cssText = 'display:flex; align-items:center; gap:0.5rem; padding:0.5rem; border:1px solid #e5e7eb; border-radius:4px; cursor:pointer; height:100%; box-sizing:border-box; word-break:break-word;';
         const checkbox = document.createElement('input');
