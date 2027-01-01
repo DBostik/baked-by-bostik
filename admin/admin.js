@@ -79,6 +79,35 @@ function fmtMoney(n) {
 }
 function fmtChicagoDate(d) { return d ? d.toLocaleDateString(undefined, { timeZone: BIZ_TZ }) : 'N/A'; }
 
+// REVIEW tag: Kristen marks a client who wrote a review so their next order shows complimentary cookies.
+// Stored on customers/{id}.tags (array). Missing field or a non-array means no tags.
+const REVIEW_TAG = 'REVIEW';
+function customerTags(cust) {
+    return Array.isArray(cust?.tags) ? cust.tags.filter(t => typeof t === 'string') : [];
+}
+function hasReviewTag(cust) {
+    return customerTags(cust).includes(REVIEW_TAG);
+}
+function reviewBadgeHtml() {
+    return '<span class="card-tag tag-review" title="Wrote a review — complimentary Bostik special cookies">REVIEW</span>';
+}
+function reviewToggleHtml(custId, tagged) {
+    if (!custId) return '';
+    const on = !!tagged;
+    return `<button type="button" class="btn-review-tag${on ? ' is-on' : ''}" data-action="toggle-review-tag" data-cust-id="${esc(custId)}" aria-pressed="${on ? 'true' : 'false'}" title="${on ? 'Remove REVIEW tag' : 'Mark that this client wrote a review'}">${on ? 'REVIEW' : 'Add REVIEW'}</button>`;
+}
+function reviewThankYouHtml(cust) {
+    if (!hasReviewTag(cust)) return '';
+    return `<div class="review-thankyou-note">This client wrote a review. Include complimentary Bostik special cookies.</div>`;
+}
+function customerReviewSectionHtml(custId) {
+    const tagged = hasReviewTag(customers[custId]);
+    return `
+        <label style="display:block; margin-bottom:0.35rem; font-weight:500;">Review thank-you</label>
+        <p style="font-size:0.85rem; color:#6b7280; margin:0 0 0.5rem;">If this client wrote a review, tag them REVIEW. Their next order will show the tag so you can include complimentary Bostik special cookies.</p>
+        ${reviewToggleHtml(custId, tagged)}`;
+}
+
 // Reasons a lead did not move forward (requests.lost_reason). Only shown for DEAD requests.
 const LOST_REASONS = ['Ghosted / no response', 'Price', 'Went another direction', 'Date unavailable / booked', 'Timeline too short', 'Just browsing / price shopping', 'Other'];
 
@@ -896,10 +925,11 @@ function renderTable() {
         const allergyIcon = hasAllergy
             ? ` <span class="allergy-indicator" title="⚠️ ALLERGY: ${esc(allergyDetails)}">⚠️</span>`
             : '';
+        const reviewIcon = hasReviewTag(customers[req.customer_id]) ? ` ${reviewBadgeHtml()}` : '';
 
         tr.innerHTML = `
             <td>${esc(date)}</td>
-            <td><strong>${esc(custName)}</strong>${allergyIcon}</td>
+            <td><strong>${esc(custName)}</strong>${allergyIcon}${reviewIcon}</td>
             <td>${esc(eventDate)}</td>
             <td>${esc(type)}</td>
             <td><span class="status-badge status-${esc(status)}">${esc(status)}</span></td>
@@ -1025,6 +1055,7 @@ function renderBoard() {
 
             ${req.step1_data?.rush_flag ? '<span class="card-tag tag-rush">URGENT</span>' : ''}
             ${req.step2_data?.allergies === 'yes' ? `<span class="card-tag tag-allergy" title="${esc(req.step2_data?.allergy_details || 'Allergy noted')}">⚠️ ALLERGY</span>` : ''}
+            ${hasReviewTag(customers[req.customer_id]) ? reviewBadgeHtml() : ''}
         `;
 
         // Drag listeners for Card
@@ -1130,7 +1161,9 @@ if (els.modalBody) {
         const notesBtn = e.target.closest('[data-action="save-customer-notes"]');
         if (notesBtn) { e.preventDefault(); saveCustomerNotes(notesBtn); return; }
         const lostBtn = e.target.closest('[data-action="save-lost-reason"]');
-        if (lostBtn) { e.preventDefault(); saveLostReason(lostBtn); }
+        if (lostBtn) { e.preventDefault(); saveLostReason(lostBtn); return; }
+        const reviewBtn = e.target.closest('[data-action="toggle-review-tag"]');
+        if (reviewBtn) { e.preventDefault(); toggleReviewTag(reviewBtn.dataset.custId, reviewBtn); }
     });
     // Show the "Other" box only when Other is chosen
     els.modalBody.addEventListener('change', (e) => {
@@ -1350,8 +1383,10 @@ function renderModalBody(req, cust, isEditing) {
                 <div class="modal-card-body">
                     <div class="info-group">
                         <label>Name</label>
-                        <div class="info-value text-lg">${esc(cust.name || 'Unknown')}</div>
+                        <div class="info-value text-lg">${esc(cust.name || 'Unknown')}${hasReviewTag(cust) ? ' ' + reviewBadgeHtml() : ''}</div>
                     </div>
+                    ${reviewThankYouHtml(cust)}
+                    ${req.customer_id ? `<div class="info-group">${reviewToggleHtml(req.customer_id, hasReviewTag(cust))}</div>` : ''}
                     <div class="info-group">
                         <label>Email</label>
                         <div class="info-value"><a href="mailto:${esc(cust.email || '')}">${esc(cust.email || '-')}</a></div>
@@ -1509,7 +1544,9 @@ function renderModalBody(req, cust, isEditing) {
             <div class="modal-card">
                  <div class="modal-card-header">CUSTOMER</div>
                  <div class="modal-card-body">
-                      <p><strong>${esc(cust.name || 'Unknown')}</strong></p>
+                      <p><strong>${esc(cust.name || 'Unknown')}</strong>${hasReviewTag(cust) ? ' ' + reviewBadgeHtml() : ''}</p>
+                      ${reviewThankYouHtml(cust)}
+                      ${req.customer_id ? `<div style="margin-top:0.5rem;">${reviewToggleHtml(req.customer_id, hasReviewTag(cust))}</div>` : ''}
                       <div class="form-group" style="margin-top:0.5rem;">
                          <label style="display:block; font-size:0.85rem; font-weight:500; margin-bottom:4px;">Phone</label>
                          <input type="tel" name="edit_phone" value="${esc(phone)}" placeholder="(555) 123-4567" style="width:100%; padding:6px; border:1px solid #ccc; border-radius:4px;">
@@ -2526,6 +2563,55 @@ function initCustomersLogic() {
     if (els.btnSaveCustomer) {
         els.btnSaveCustomer.addEventListener('click', saveCustomer);
     }
+    const onReviewToggle = (e) => {
+        const btn = e.target.closest('[data-action="toggle-review-tag"]');
+        if (!btn) return;
+        e.preventDefault();
+        e.stopPropagation();
+        toggleReviewTag(btn.dataset.custId, btn);
+    };
+    document.getElementById('page-customers')?.addEventListener('click', onReviewToggle);
+    els.customerModal?.addEventListener('click', onReviewToggle);
+}
+
+async function toggleReviewTag(custId, btn) {
+    if (!custId) return;
+    const cust = customers[custId] || {};
+    const currently = hasReviewTag(cust);
+    const tags = customerTags(cust).filter(t => t !== REVIEW_TAG);
+    if (!currently) tags.push(REVIEW_TAG);
+    const oldLabel = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+    try {
+        await updateDoc(doc(db, "customers", custId), { tags, updated_at: new Date() });
+        customers[custId] = { ...cust, tags };
+        refreshReviewTagViews(custId);
+    } catch (err) {
+        console.error('Could not update the REVIEW tag', err);
+        alert('Could not update the REVIEW tag. The customer record may be missing.');
+        if (btn) btn.textContent = oldLabel;
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+function refreshReviewTagViews(custId) {
+    renderCustomersTable(els.customerSearch ? els.customerSearch.value : '');
+    renderTable();
+    renderBoard();
+    if (els.customerModal && !els.customerModal.classList.contains('hidden') && els.editCustId && els.editCustId.value === custId) {
+        syncCustomerModalReviewTag(custId);
+    }
+    if (currentModalRequestId && els.modal && !els.modal.classList.contains('hidden')) {
+        const req = requests.find(r => r.id === currentModalRequestId);
+        if (req && req.customer_id === custId) renderModal();
+    }
+}
+
+function syncCustomerModalReviewTag(custId) {
+    const wrap = document.getElementById('edit-cust-review-wrap');
+    if (!wrap) return;
+    wrap.innerHTML = customerReviewSectionHtml(custId);
 }
 
 async function fetchAllCustomers() {
@@ -2539,6 +2625,8 @@ async function fetchAllCustomers() {
         });
 
         renderCustomersTable();
+        renderTable();
+        renderBoard();
 
     } catch (error) {
         console.error("Error fetching customers:", error);
@@ -2671,7 +2759,7 @@ function renderCustomersTable(searchTerm = '') {
 
         tr.innerHTML = `
             <td><input type="checkbox" class="customer-checkbox" data-id="${esc(c.id)}" ${selectedCustomerIds.has(c.id) ? 'checked' : ''}></td>
-            <td><strong>${esc(c.name || 'Unknown')}</strong></td>
+            <td><strong>${esc(c.name || 'Unknown')}</strong> ${reviewToggleHtml(c.id, hasReviewTag(c))}</td>
 
             <td><a href="mailto:${esc(c.email || '')}">${esc(c.email || '-')}</a></td>
             <td>${esc(c.phone || '-')}</td>
@@ -2757,6 +2845,7 @@ function openCustomerModal(id) {
         els.editCustAddress.value = cust.address || '';
         if (els.editCustNotes) els.editCustNotes.value = cust.customer_notes || '';
         els.customerModal.querySelector('h2').textContent = 'Edit Customer';
+        syncCustomerModalReviewTag(id);
     } else {
         // Create Mode
         els.editCustName.value = '';
@@ -2766,6 +2855,8 @@ function openCustomerModal(id) {
         if (els.editCustNotes) els.editCustNotes.value = '';
         els.customerModal.querySelector('h2').textContent = 'New Customer';
         if (els.custHistoryList) els.custHistoryList.innerHTML = '<p class="text-muted">New customer (no history).</p>';
+        const wrap = document.getElementById('edit-cust-review-wrap');
+        if (wrap) wrap.innerHTML = '<p class="text-muted" style="font-size:0.85rem;">Save the customer first, then you can add the REVIEW tag.</p>';
     }
 
     // Populate History
