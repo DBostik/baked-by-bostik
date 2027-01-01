@@ -1307,6 +1307,72 @@ body {
     cursor: help;
 }
 
+.card-tag.tag-review {
+    background: #FCE7F3;
+    color: #9D174D;
+    border: 1px solid #F9A8D4;
+    align-self: flex-start;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 0.65rem;
+    margin-top: 0.25rem;
+    margin-left: 0.25rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    display: inline-block;
+    vertical-align: middle;
+}
+
+.btn-review-tag {
+    border: 1px solid #F9A8D4;
+    background: #fff;
+    color: #9D174D;
+    border-radius: 999px;
+    padding: 0.2rem 0.65rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+    white-space: nowrap;
+    margin-left: 0.35rem;
+    vertical-align: middle;
+}
+
+.btn-review-tag:hover {
+    background: #FCE7F3;
+}
+
+.btn-review-tag.is-on {
+    background: #9D174D;
+    color: #fff;
+    border-color: #9D174D;
+}
+
+.btn-review-tag:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+
+.review-thankyou-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.4rem;
+    margin-top: 0.5rem;
+    padding: 0.5rem 0.65rem;
+    background: #FDF2F8;
+    border: 1px solid #FBCFE8;
+    border-radius: 6px;
+    color: #9D174D;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.review-thankyou-note .card-tag.tag-review {
+    margin-top: 0;
+    margin-left: 0;
+    flex-shrink: 0;
+}
+
 .allergy-indicator {
     display: inline-block;
     margin-left: 4px;

@@ -29,6 +29,13 @@ python3 tools/admin-tests/harness/prepare.py
 node tools/admin-tests/harness/run-refund.js
 ```
 
+The REVIEW tag (customer toggle, persistence, badge on that customer's requests) is:
+
+```
+python3 tools/admin-tests/harness/prepare.py
+node tools/admin-tests/harness/run-review-tag.js
+```
+
 Before the September 2026 Phase 2 fix the deployed dashboard executed the payload 84 times across those screens
 (26 on the default board view alone) and the global search threw on a customer without an email.
 
