@@ -9,6 +9,7 @@ import {
 import { getFirestore, collection, query, orderBy, onSnapshot, doc, getDoc, setDoc, where, getDocs, updateDoc, deleteDoc, addDoc, serverTimestamp, writeBatch } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 import { getStorage, ref, getDownloadURL, uploadBytes, deleteObject } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-storage.js";
 import { firebaseConfig } from '../js/firebase-config.js';
+import { withBuiltinGalleryCategories } from '../js/gallery-categories.js';
 import { toUploadablePhoto, isHeicUrl, urlHoldsHeic } from './photo-convert.js';
 import {
     REFUND_METHODS, round2, signedPaymentAmount, orderGrossPaid, orderAmountRefunded, orderNetCollected,
@@ -3727,7 +3728,7 @@ let sortableInstance = null;
 async function initGallery() {
     // Fetch categories
     const categoriesSnap = await getDocs(query(collection(db, 'gallery_categories'), orderBy('sort_order')));
-    galleryCategories = categoriesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    galleryCategories = withBuiltinGalleryCategories(categoriesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
 
     // Fetch items
     const itemsSnap = await getDocs(query(collection(db, 'gallery_items'), orderBy('sort_order')));

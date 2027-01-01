@@ -11,6 +11,7 @@ if site.exists(): shutil.rmtree(site)
 for f in (repo / 'admin').iterdir():
     if f.is_file() and not f.name.endswith(('_part', '_snippet', '_calendar')): shutil.copy(f, site / 'admin' / f.name)
 shutil.copy(repo / 'js' / 'firebase-config.js', site / 'js' / 'firebase-config.js')
+shutil.copy(repo / 'js' / 'gallery-categories.js', site / 'js' / 'gallery-categories.js')
 for f in (costing / 'stubs').glob('*.js'): shutil.copy(f, site / 'stubs' / f.name)
 shutil.copy(costing / 'vendor' / 'chart.umd.js', site / 'vendor' / 'chart.umd.js')
 

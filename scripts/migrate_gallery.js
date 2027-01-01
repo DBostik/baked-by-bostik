@@ -15,7 +15,8 @@ const CATEGORY_MAP = {
     'Holidays & Celebrations': 'holidays',
     'Kids & Characters': 'kids',
     'Life Events': 'life',
-    'School & Sports': 'school'
+    'School & Sports': 'school',
+    'Corporate & Events': 'corporate'
 };
 
 // The one unique file in "All" folder
@@ -102,7 +103,8 @@ async function main() {
         { slug: 'holidays', label: 'Holidays & Celebrations', sort_order: 4 },
         { slug: 'kids', label: 'Kids & Characters', sort_order: 5 },
         { slug: 'life', label: 'Life Events', sort_order: 6 },
-        { slug: 'school', label: 'School & Sports', sort_order: 7 }
+        { slug: 'school', label: 'School & Sports', sort_order: 7 },
+        { slug: 'corporate', label: 'Corporate & Events', sort_order: 8 }
     ];
 
     for (const cat of categoriesData) {

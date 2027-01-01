@@ -76,6 +76,7 @@ Document: {
 | `kids` | Kids & Characters | 73 |
 | `life` | Life Events | 62 |
 | `school` | School & Sports | 27 |
+| `corporate` | Corporate & Events | — |
 
 ---
 
