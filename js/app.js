@@ -200,6 +200,9 @@ function initOrderModal() {
                         <input type="text" name="zip">
                      </div>
                 </div>
+                <p class="delivery-note" style="font-size:0.8rem; color:#6b7280; margin:-0.25rem 0 1rem; line-height:1.5;">
+                    Yes! Delivery is a $15 flat rate for locations within 5 miles of Glen Ellyn. Deliveries outside this radius are calculated at $15 plus $1.50 per additional round-trip mile. Dessert table setup is available starting at $15, just ask! Free pickup is also available in Glen Ellyn.
+                </p>
 
                 <button type="submit" class="btn btn-primary full-width">Next Step &rarr;</button>
             </form>
